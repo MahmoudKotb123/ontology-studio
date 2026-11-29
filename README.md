@@ -38,7 +38,14 @@ recommended path because Web Workers and some browser security capabilities are 
 - Read-only imports and clearly attributed local/imported entities.
 - Structural QC with stable finding IDs, repair guidance and reasoned waivers.
 - Undo/redo, IndexedDB autosave, recovery, deterministic Turtle serialization and ZIP reopen.
+- Recoverable workspace reset with an optional backup ZIP; New, Reset, Reopen and Recover keep the
+  replaced workspace restorable from the Workspace menu.
 - Module, combined, selected-branch and whole-workspace exports.
+- Interactive relationship graph: parents above, children below, wrapped labels, pan, zoom,
+  draggable nodes with per-entity remembered layouts, and keyboard equivalents.
+- Hierarchy breadcrumb, pinned and recent entities, resizable panels and a keyboard-driven
+  command palette (`Ctrl K`).
+- System, light and dark themes.
 - Keyboard, reduced-motion, focus and graph/list accessibility alternatives.
 
 ## Important limits

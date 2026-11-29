@@ -77,6 +77,18 @@ const ACTION_HELP = {
   "change-iri": ["Change IRI", "Shows the reference count, then rewrites all local assertions that use the IRI.", "Replace an imported temporary IRI with a final stable local IRI."],
   "deprecate": ["Deprecate entity", "Marks an IRI obsolete while preserving historical references and an optional replacement.", "Deprecate LegacyCustomer and point to Customer."],
   "export-workspace": ["Export workspace", "Creates a ZIP containing the manifest, modules, imports and latest QC report.", "Move the workspace to another browser using the exported ZIP."],
+  "close-details": ["Close details", "Hides the details drawer on narrow screens; the selection is kept.", "Close the drawer to see the whole relationship graph, then select any entity to reopen it."],
+  "fit": ["Fit to view", "Zooms and centres the graph so every visible node fits the canvas.", "Fit after dragging nodes far apart."],
+  "zoom-in": ["Zoom in", "Enlarges the graph around its centre. Scrolling or + does the same.", "Zoom in to read a long class label."],
+  "zoom-out": ["Zoom out", "Shrinks the graph around its centre. Scrolling or - does the same.", "Zoom out to see all children of a broad class."],
+  "reset-view": ["Reset layout", "Discards dragged node positions and zoom, and restores the default parents-above, children-below layout.", "Reset after rearranging nodes for a screenshot."],
+  "expand": ["Expand neighbourhood", "Shows more direct relationships than the default neighbour limit.", "Expand a class with many children to see all of them."],
+  "reset-workspace": ["Reset workspace", "Starts again from an empty workspace after confirmation. Offers a backup ZIP first and keeps the old workspace restorable from the Workspace menu.", "Reset after experimenting with a pasted ontology."],
+  "restore-previous": ["Restore previous workspace", "Swaps back the workspace replaced by the last New, Reset, Reopen or Recover. The current one becomes the previous workspace, so this is reversible.", "Undo an accidental reset."],
+  "theme": ["Theme", "Cycles between following the system setting, light and dark. The choice is remembered in this browser.", "Use dark mode for long modelling sessions."],
+  "open-qc": ["Checks report", "Opens the structural check report for the current workspace. No reasoner is run.", "Review the blocking finding before exporting."],
+  "reveal-selection": ["Show selection", "Scrolls the navigator to the selected entity and opens its details.", "Find the selected class again after scrolling the list."],
+  "toggle-pin": ["Pin entity", "Adds or removes the selected entity from the Pinned list at the top of the navigator.", "Pin the classes you are actively modelling."],
 };
 
 let state = {
@@ -92,6 +104,8 @@ let state = {
   searchDefinitions: false,
   listLimit: 300,
   graphExpanded: false,
+  graph: null,
+  previousWorkspace: null,
   undo: [],
   redo: [],
   dirty: false,
@@ -821,6 +835,8 @@ function selectEntity(iri) {
   state.selected = iri;
   state.graphExpanded = false;
   localStorage.setItem("ontology-studio:last-selection", iri);
+  rememberRecent(iri);
+  byId("details")?.classList.remove("closed");
   render();
 }
 
@@ -1879,6 +1895,18 @@ async function exportWorkspaceZip() {
     openQc();
     return;
   }
+  downloadBlob(await createZip(workspaceZipEntries(qc)), `${slug(state.project.title)}-ontology-studio.zip`);
+  showToast("Workspace ZIP created.");
+}
+
+// A backup is not a release: it is written even when checks are blocking, and carries that QC report.
+async function backupWorkspaceZip() {
+  const qc = runQualityChecks();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  downloadBlob(await createZip(workspaceZipEntries(qc)), `${slug(state.project.title)}-backup-${stamp}.zip`);
+}
+
+function workspaceZipEntries(qc) {
   const manifest = serializableProject();
   const modules = {};
   for (const module of state.project.modules) modules[module.name] = `modules/${module.name}.ttl`;
@@ -1897,8 +1925,60 @@ async function exportWorkspaceZip() {
   entries.push({ name: "checks/latest.json", text: JSON.stringify(qc, null, 2) });
   entries.push({ name: "imports/index.json", text: JSON.stringify(state.project.imports.map((item) => ({ ...item, text: undefined })), null, 2) });
   for (const item of state.project.imports) entries.push({ name: `imports/snapshots/${item.name}`, text: item.text });
-  downloadBlob(await createZip(entries), `${slug(state.project.title)}-ontology-studio.zip`);
-  showToast("Workspace ZIP created.");
+  return entries;
+}
+
+// Every whole-workspace replacement keeps the outgoing workspace as a restorable "previous workspace",
+// which autosave never overwrites, so New, Reset, Reopen and Recover are each one step reversible.
+async function replaceProject(next, reason) {
+  const outgoing = state.project ? serializableProject() : null;
+  const previous = state.project;
+  try {
+    state.project = next;
+    loadAllStores();
+  } catch (error) {
+    state.project = previous;
+    loadAllStores();
+    throw error;
+  }
+  if (outgoing && state.db) {
+    const savedAt = new Date().toISOString();
+    await idbSet("previous-workspace", { project: outgoing, savedAt, reason });
+    state.previousWorkspace = { title: outgoing.title, savedAt, reason };
+  }
+  state.undo = [];
+  state.redo = [];
+  state.selected = null;
+  state.qc = null;
+  state.graph = null;
+  state.search = "";
+  byId("search").value = "";
+  localStorage.removeItem("ontology-studio:last-selection");
+  setDirty();
+  render();
+}
+
+async function restorePreviousWorkspace() {
+  const stored = await idbGet("previous-workspace");
+  if (!stored?.project) throw new Error("No previous workspace is stored in this browser.");
+  if (stored.project.schemaVersion !== SCHEMA_VERSION) throw new Error(`Unsupported workspace schema ${stored.project.schemaVersion}.`);
+  await replaceProject(stored.project, "restored previous workspace");
+  showToast(`Restored "${stored.project.title}". The workspace it replaced is now the previous workspace.`);
+}
+
+function openResetWorkspace() {
+  const project = state.project;
+  const entityCount = [...state.indexes.entities.values()].filter((entity) => !entity.imported).length;
+  openModal("Reset workspace", `
+    <div class="stack">
+      <div class="callout warn"><b>This starts again from an empty workspace.</b><br>
+        "${esc(project.title)}" has ${project.modules.length} module(s), ${project.imports.length} import(s) and ${entityCount} local entities.</div>
+      <p>Before resetting, Ontology Studio keeps this workspace as the <b>previous workspace</b> in this browser.
+        You can bring it back from the Workspace menu with <b>Restore previous workspace</b>, until the next reset or New.</p>
+      <label class="switch-row"><span>Download a backup ZIP first (recommended; written even if checks are blocking)</span><input type="checkbox" name="backup" checked></label>
+      <p class="muted">The new workspace keeps the base IRI <code>${esc(project.baseIRI)}</code>. Undo history is cleared.</p>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary danger-fill" data-act="confirm-reset-workspace">Reset workspace</button>');
 }
 
 async function reopenWorkspaceZip(file) {
@@ -1917,22 +1997,9 @@ async function reopenWorkspaceZip(file) {
     if (!data) throw new Error(`Workspace is missing ${item.path}.`);
     item.text = new TextDecoder().decode(data);
   }
-  const previous = state.project;
-  try {
-    state.project = manifest;
-    loadAllStores();
-    runQualityChecks();
-    state.undo = [];
-    state.redo = [];
-    state.selected = null;
-    setDirty();
-    render();
-    showToast("Workspace restored; search indexes were rebuilt.");
-  } catch (error) {
-    state.project = previous;
-    loadAllStores();
-    throw error;
-  }
+  await replaceProject(manifest, "reopened a workspace ZIP");
+  runQualityChecks();
+  showToast("Workspace restored; search indexes were rebuilt. The replaced workspace is kept as the previous workspace.");
 }
 
 function slug(value) {
@@ -1989,14 +2056,20 @@ function renderStatus() {
     .map((module) => `<option value="${esc(module.id)}">${esc(module.name)}${module.editable ? "" : " (read-only)"}</option>`)
     .join("");
   byId("module-select").value = state.project.activeModule;
-  byId("build-note").textContent = `· ${state.project.title}`;
+  byId("build-note").textContent = state.project.title;
   byId("workspace-menu").title = state.project.title;
   byId("save-state").textContent = state.dirty ? "Unsaved · autosaving…" : "Saved locally";
+  byId("save-state").setAttribute("data-state", state.dirty ? "pending" : "ok");
   byId("selection-state").textContent = state.selected ? curie(state.selected) : "No selection";
   const qc = state.qc;
   byId("qc-state").textContent = qc
     ? `${qc.counts.errors ? `${qc.counts.errors} blocking` : "Checks clear"} · ${qc.counts.findings} findings · No reasoner was run`
     : "Checks not run";
+  byId("qc-state").setAttribute("data-state", !qc ? "idle" : qc.counts.errors ? "error" : qc.counts.findings ? "pending" : "ok");
+  document.querySelectorAll("[data-view]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.view === state.mode);
+    button.setAttribute("aria-pressed", String(button.dataset.view === state.mode));
+  });
   const undo = document.querySelector('[data-act="undo"]');
   const redo = document.querySelector('[data-act="redo"]');
   if (undo) undo.disabled = state.undo.length === 0;
@@ -2004,6 +2077,7 @@ function renderStatus() {
 }
 
 function renderNavigator() {
+  renderQuickAccess();
   const entities = visibleEntities();
   const list = byId("entity-list");
   if (!entities.length) {
@@ -2014,7 +2088,7 @@ function renderNavigator() {
   list.innerHTML = shown.map((entity) => {
     const sources = [...entity.sources].map((id) => moduleById(id)?.name || state.project.imports.find((item) => item.id === id)?.name || "");
     return `<button class="entity-row" role="option" data-select="${esc(entity.iri)}" aria-selected="${state.selected === entity.iri}">
-      <span class="entity-kind ${entity.imported ? "imported" : ""}">${kindLetter(entityKind(entity))}</span>
+      <span class="entity-kind ${entity.imported ? "imported" : ""}" data-kind="${entityKind(entity)}">${kindLetter(entityKind(entity))}</span>
       <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(curie(entity.iri))}</span></span>
       <span class="entity-source">${entity.imported ? "import" : "local"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
     </button>`;
@@ -2024,6 +2098,10 @@ function renderNavigator() {
 }
 
 function renderCanvas() {
+  document.querySelectorAll("[data-layout]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.layout === state.layout);
+    button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
+  });
   if (!state.selected) {
     byId("canvas-title").textContent = "Select an entity";
     byId("canvas-summary").textContent = "The graph shows a bounded asserted neighborhood; it never starts with the whole ontology.";
@@ -2034,10 +2112,62 @@ function renderCanvas() {
   const limit = state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit;
   const shown = relations.slice(0, limit);
   const total = relations.length;
-  byId("canvas-title").textContent = preferredLabel(state.selected);
+  byId("canvas-title").innerHTML = renderBreadcrumb(state.selected);
   byId("canvas-summary").textContent = `${shown.length} of ${total} direct asserted relationships shown${total > shown.length ? ` · ${total - shown.length} collapsed` : ""}`;
   if (state.layout === "list") renderRelationList(shown);
   else renderGraph(shown);
+}
+
+function ancestorPath(iri) {
+  const kind = entityKind(state.indexes.entities.get(iri));
+  const step = kind === "class" ? RDFS_SUBCLASS : kind === "individual" ? null : RDFS_SUBPROP;
+  const path = [];
+  const seen = new Set([iri]);
+  let current = iri;
+  if (kind === "individual") {
+    const type = outgoingValues(iri, RDF_TYPE).find((term) => term.termType === "NamedNode" && state.indexes.entities.has(term.value));
+    if (!type) return path;
+    path.unshift({ iri: type.value, others: 0 });
+    seen.add(type.value);
+    current = type.value;
+  }
+  const predicate = step || RDFS_SUBCLASS;
+  while (path.length < 12) {
+    const parents = outgoingValues(current, predicate).filter((term) => term.termType === "NamedNode" && !seen.has(term.value));
+    if (!parents.length) break;
+    path.unshift({ iri: parents[0].value, others: parents.length - 1 });
+    seen.add(parents[0].value);
+    current = parents[0].value;
+  }
+  return path;
+}
+
+function renderBreadcrumb(iri) {
+  const crumbs = ancestorPath(iri).map(({ iri: ancestor, others }) => `<li><button class="crumb" data-select="${esc(ancestor)}" title="${esc(ancestor)}">${esc(preferredLabel(ancestor))}</button>${others ? `<span class="crumb-more" title="${others} more asserted parent(s); see Parents in the details panel">+${others}</span>` : ""}</li>`);
+  return `<nav class="breadcrumb" aria-label="Hierarchy path"><ol>${crumbs.join("")}<li aria-current="page"><strong>${esc(preferredLabel(iri))}</strong></li></ol></nav>`;
+}
+
+function recentKey() {
+  return `ontology-studio:recent:${state.project?.id || "none"}`;
+}
+
+function recentEntities() {
+  try { return JSON.parse(localStorage.getItem(recentKey()) || "[]"); } catch { return []; }
+}
+
+function rememberRecent(iri) {
+  const next = [iri, ...recentEntities().filter((item) => item !== iri)].slice(0, 8);
+  localStorage.setItem(recentKey(), JSON.stringify(next));
+}
+
+function renderQuickAccess() {
+  const box = byId("quick-access");
+  if (!box || !state.project) return;
+  const pinned = Object.keys(state.project.views || {}).filter((iri) => state.indexes.entities.has(iri));
+  const recent = recentEntities().filter((iri) => state.indexes.entities.has(iri) && !pinned.includes(iri)).slice(0, 6);
+  const chips = (items) => items.map((iri) => `<button class="chip quick-chip ${iri === state.selected ? "current" : ""}" data-select="${esc(iri)}" title="${esc(curie(iri))}">${esc(preferredLabel(iri))}</button>`).join("");
+  box.hidden = !pinned.length && !recent.length;
+  box.innerHTML = `${pinned.length ? `<section aria-label="Pinned entities"><h3>Pinned</h3><div class="chip-row">${chips(pinned)}</div></section>` : ""}${recent.length ? `<section aria-label="Recently viewed entities"><h3>Recent</h3><div class="chip-row">${chips(recent)}</div></section>` : ""}`;
 }
 
 function renderRelationList(rows) {
@@ -2059,52 +2189,404 @@ function renderRelationList(rows) {
   }</div>`;
 }
 
-function renderGraph(rows) {
-  const width = Math.max(680, byId("canvas").clientWidth || 680);
-  const height = Math.max(520, byId("canvas").clientHeight || 520);
-  const centerX = width / 2;
-  const centerY = height / 2;
-  const nodeWidth = 174;
-  const nodeHeight = 52;
-  const nodes = new Map();
-  nodes.set(state.selected, { iri: state.selected, x: centerX, y: centerY, selected: true });
-  const edges = [];
-  const visibleRows = rows.filter((row) => row.object.termType !== "Literal" || row.relation.includes("expression") || row.relation === "restriction");
-  for (let index = 0; index < visibleRows.length; index += 1) {
-    const row = visibleRows[index];
-    const other = row.direction === "in" ? row.subject : row.object;
-    const key = other.termType === "NamedNode" ? other.value : `literal:${index}:${other.value}`;
-    if (!nodes.has(key)) {
-      const angle = -Math.PI + (index / Math.max(1, visibleRows.length - 1)) * Math.PI * 2;
-      const radiusX = Math.min(width * .36, 310);
-      const radiusY = Math.min(height * .34, 220);
-      nodes.set(key, { iri: other.termType === "NamedNode" ? other.value : null, label: other.value, x: centerX + Math.cos(angle) * radiusX, y: centerY + Math.sin(angle) * radiusY });
-    }
-    edges.push({ row, source: row.direction === "in" ? key : state.selected, target: row.direction === "in" ? state.selected : key });
+const GRAPH_NODE_WIDTH = 200;
+const GRAPH_HIERARCHY = new Set(["subClassOf", "subPropertyOf", "type"]);
+
+function wrapLabel(text, maxChars = 24, maxLines = 3) {
+  const words = String(text ?? "").split(/\s+/).filter(Boolean)
+    .flatMap((word) => word.length > maxChars ? word.match(new RegExp(`.{1,${maxChars}}`, "g")) : [word]);
+  const lines = [];
+  for (const word of words) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && `${last} ${word}`.length <= maxChars) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
   }
-  const nodeMarkup = [...nodes].map(([key, node]) => {
-    const entity = node.iri ? state.indexes.entities.get(node.iri) : null;
-    const label = node.selected ? preferredLabel(node.iri) : entity?.label || node.label;
-    const imported = entity?.imported;
-    return `<g class="graph-node ${node.selected ? "selected" : ""} ${imported ? "imported" : ""}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" transform="translate(${node.x - nodeWidth / 2},${node.y - nodeHeight / 2})">
-      <rect width="${nodeWidth}" height="${nodeHeight}" rx="9"></rect>
-      <text x="12" y="20">${esc(truncate(label, 24))}</text>
-      <text x="12" y="38" style="font-size:10px;fill:var(--muted)">${esc(node.iri ? curie(node.iri) : "expression")}</text>
+  if (lines.length > maxLines) {
+    lines.length = maxLines;
+    lines[maxLines - 1] = `${lines[maxLines - 1].slice(0, maxChars - 1)}…`;
+  }
+  return lines.length ? lines : [""];
+}
+
+// A compact identifier for a node; the elision is explicit and the full IRI stays in the tooltip and details.
+function graphMeta(iri) {
+  if (!iri) return "class expression";
+  const short = curie(iri);
+  return short !== iri ? short : `…/${localName(iri)}`;
+}
+
+function layoutStoreKey() {
+  return `ontology-studio:layout:${state.project?.id || "none"}`;
+}
+
+function savedLayouts() {
+  try { return JSON.parse(localStorage.getItem(layoutStoreKey()) || "{}"); } catch { return {}; }
+}
+
+const saveGraphLayout = debounce(() => {
+  if (!state.graph) return;
+  const positions = Object.fromEntries([...state.graph.nodes.values()]
+    .filter((node) => node.pinned && node.iri)
+    .map((node) => [node.key, [Math.round(node.x), Math.round(node.y)]]));
+  const layouts = savedLayouts();
+  delete layouts[state.graph.selected];
+  if (Object.keys(positions).length) layouts[state.graph.selected] = positions;
+  const keys = Object.keys(layouts);
+  for (const stale of keys.slice(0, Math.max(0, keys.length - 100))) delete layouts[stale];
+  localStorage.setItem(layoutStoreKey(), JSON.stringify(layouts));
+}, 250);
+
+function forgetGraphLayout(iri) {
+  const layouts = savedLayouts();
+  delete layouts[iri];
+  localStorage.setItem(layoutStoreKey(), JSON.stringify(layouts));
+}
+
+function buildGraphModel(rows) {
+  const previous = state.graph?.selected === state.selected ? state.graph : null;
+  const nodes = new Map();
+  const addNode = (key, iri, label, extra = {}) => {
+    const lines = wrapLabel(label, 24, iri ? 3 : 4);
+    nodes.set(key, { key, iri, label, lines, w: GRAPH_NODE_WIDTH, h: 46 + lines.length * 17, x: 0, y: 0, ...extra });
+  };
+  addNode(state.selected, state.selected, preferredLabel(state.selected), { selected: true });
+  const groups = { up: [], down: [], left: [], right: [] };
+  const edges = [];
+  rows
+    .filter((row) => row.object.termType !== "Literal" || row.relation.includes("expression") || row.relation === "restriction")
+    .forEach((row, index) => {
+      const other = row.direction === "in" ? row.subject : row.object;
+      const named = other.termType === "NamedNode";
+      const key = named ? other.value : `literal:${index}:${other.value}`;
+      if (!nodes.has(key)) {
+        const entity = named ? state.indexes.entities.get(other.value) : null;
+        addNode(key, named ? other.value : null, named ? entity?.label || preferredLabel(other.value) : other.value);
+        const hierarchy = GRAPH_HIERARCHY.has(row.relation);
+        groups[hierarchy ? (row.direction === "out" ? "up" : "down") : (row.direction === "out" ? "right" : "left")].push(nodes.get(key));
+      }
+      edges.push({ row, source: row.direction === "in" ? key : state.selected, target: row.direction === "in" ? state.selected : key });
+    });
+  layoutGraph(nodes.get(state.selected), groups);
+  const stored = previous ? null : savedLayouts()[state.selected];
+  for (const node of nodes.values()) {
+    const moved = previous?.nodes.get(node.key);
+    if (moved?.pinned) Object.assign(node, { x: moved.x, y: moved.y, pinned: true });
+    else if (stored?.[node.key]) Object.assign(node, { x: stored[node.key][0], y: stored[node.key][1], pinned: true });
+  }
+  return { selected: state.selected, nodes, edges, view: previous?.view || null };
+}
+
+function layoutGraph(center, groups) {
+  const gapX = 28;
+  const gapY = 22;
+  const stackColumn = (items, side) => {
+    const perColumn = 6;
+    let tallest = 0;
+    for (let start = 0; start < items.length; start += perColumn) {
+      const column = items.slice(start, start + perColumn);
+      const total = column.reduce((sum, node) => sum + node.h, 0) + gapY * (column.length - 1);
+      tallest = Math.max(tallest, total);
+      let y = -total / 2;
+      const x = side * (GRAPH_NODE_WIDTH + 130 + (start / perColumn) * (GRAPH_NODE_WIDTH + 48));
+      for (const node of column) {
+        node.x = x;
+        node.y = y + node.h / 2;
+        y += node.h + gapY;
+      }
+    }
+    return tallest;
+  };
+  const sideHalf = Math.max(center.h, stackColumn(groups.left, -1), stackColumn(groups.right, 1)) / 2;
+  const stackRows = (items, direction) => {
+    const perRow = 5;
+    let offset = sideHalf + 84;
+    for (let start = 0; start < items.length; start += perRow) {
+      const row = items.slice(start, start + perRow);
+      const rowHeight = Math.max(...row.map((node) => node.h));
+      const width = row.length * GRAPH_NODE_WIDTH + (row.length - 1) * gapX;
+      row.forEach((node, index) => {
+        node.x = -width / 2 + GRAPH_NODE_WIDTH / 2 + index * (GRAPH_NODE_WIDTH + gapX);
+        node.y = direction * (offset + rowHeight / 2);
+      });
+      offset += rowHeight + 70;
+    }
+  };
+  stackRows(groups.up, -1);
+  stackRows(groups.down, 1);
+}
+
+function clipToBox(fromX, fromY, node) {
+  const dx = fromX - node.x;
+  const dy = fromY - node.y;
+  const scale = Math.min(dx ? (node.w / 2 + 4) / Math.abs(dx) : Infinity, dy ? (node.h / 2 + 4) / Math.abs(dy) : Infinity, 1);
+  return [node.x + dx * scale, node.y + dy * scale];
+}
+
+function graphLinksMarkup(model) {
+  return model.edges.map(({ row, source, target }) => {
+    const from = model.nodes.get(source);
+    const to = model.nodes.get(target);
+    const [startX, startY] = clipToBox(to.x, to.y, from);
+    const [endX, endY] = clipToBox(from.x, from.y, to);
+    const label = row.relation;
+    const neighbour = source === model.selected ? to : from;
+    const t = neighbour === to ? 0.6 : 0.4;
+    const labelX = startX + (endX - startX) * t;
+    const labelY = startY + (endY - startY) * t;
+    const labelWidth = label.length * 6.4 + 14;
+    return `<g class="graph-link">
+      <path class="graph-edge" d="M ${startX} ${startY} L ${endX} ${endY}" marker-end="url(#arrow)"></path>
+      <path class="graph-edge-hit" d="M ${startX} ${startY} L ${endX} ${endY}" data-edge="${esc(row.predicate.value)}" tabindex="0" aria-label="${esc(`${from.label} ${label} ${to.label}`)}"></path>
+      <rect class="graph-edge-pill" x="${labelX - labelWidth / 2}" y="${labelY - 10}" width="${labelWidth}" height="20" rx="10"></rect>
+      <text class="graph-edge-label" x="${labelX}" y="${labelY + 4}" text-anchor="middle">${esc(label)}</text>
     </g>`;
   }).join("");
-  const edgeMarkup = edges.map(({ row, source, target }) => {
-    const from = nodes.get(source);
-    const to = nodes.get(target);
-    const labelX = (from.x + to.x) / 2;
-    const labelY = (from.y + to.y) / 2 - 4;
-    return `<path class="graph-edge" d="M ${from.x} ${from.y} L ${to.x} ${to.y}" marker-end="url(#arrow)"></path>
-      <path class="graph-edge-hit" d="M ${from.x} ${from.y} L ${to.x} ${to.y}" data-edge="${esc(row.predicate.value)}" tabindex="0"></path>
-      <text class="graph-edge-label" x="${labelX}" y="${labelY}" text-anchor="middle">${esc(truncate(row.relation, 26))}</text>`;
-  }).join("");
-  byId("canvas").innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Asserted relationships around ${esc(preferredLabel(state.selected))}">
-    <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="var(--muted)"></path></marker></defs>
-    ${edgeMarkup}${nodeMarkup}
-  </svg>`;
+}
+
+function graphNodeMarkup(node) {
+  const entity = node.iri ? state.indexes.entities.get(node.iri) : null;
+  const kind = entity ? entityKind(entity) : "expression";
+  const title = node.iri ? `${node.label}\n${node.iri}` : node.label;
+  return `<g class="graph-node ${node.selected ? "selected" : ""} ${entity?.imported ? "imported" : ""}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${entity?.imported ? ", imported" : ""}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
+      <title>${esc(title)}</title>
+      <rect width="${node.w}" height="${node.h}" rx="10"></rect>
+      <text class="graph-node-label" x="14" y="24">${node.lines.map((line, index) => `<tspan x="14" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
+      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}</text>
+    </g>`;
+}
+
+function fitGraphView(model, width, height) {
+  const nodes = [...model.nodes.values()];
+  const minX = Math.min(...nodes.map((node) => node.x - node.w / 2)) - 48;
+  const maxX = Math.max(...nodes.map((node) => node.x + node.w / 2)) + 48;
+  const minY = Math.min(...nodes.map((node) => node.y - node.h / 2)) - 48;
+  const maxY = Math.max(...nodes.map((node) => node.y + node.h / 2)) + 48;
+  const scale = Math.max((maxX - minX) / width, (maxY - minY) / height, 1);
+  const w = width * scale;
+  const h = height * scale;
+  return { x: (minX + maxX) / 2 - w / 2, y: (minY + maxY) / 2 - h / 2, w, h };
+}
+
+function applyGraphView() {
+  const svg = byId("canvas").querySelector("svg");
+  const view = state.graph?.view;
+  if (svg && view) svg.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
+}
+
+function zoomGraph(factor, originX, originY) {
+  const view = state.graph?.view;
+  if (!view) return;
+  const w = Math.min(Math.max(view.w * factor, 240), 12000);
+  const ratio = w / view.w;
+  const ox = originX ?? view.x + view.w / 2;
+  const oy = originY ?? view.y + view.h / 2;
+  state.graph.view = { x: ox - (ox - view.x) * ratio, y: oy - (oy - view.y) * ratio, w, h: view.h * ratio };
+  applyGraphView();
+}
+
+function panGraph(dx, dy) {
+  const view = state.graph?.view;
+  if (!view) return;
+  state.graph.view = { ...view, x: view.x + dx, y: view.y + dy };
+  applyGraphView();
+}
+
+function moveGraphNode(key, x, y) {
+  const node = state.graph?.nodes.get(key);
+  if (!node) return;
+  Object.assign(node, { x, y, pinned: true });
+  saveGraphLayout();
+  const canvas = byId("canvas");
+  canvas.querySelector(`[data-node="${CSS.escape(key)}"]`)?.setAttribute("transform", `translate(${x - node.w / 2},${y - node.h / 2})`);
+  const links = canvas.querySelector(".graph-links");
+  if (links) links.innerHTML = graphLinksMarkup(state.graph);
+}
+
+function renderGraph(rows) {
+  const canvas = byId("canvas");
+  const width = canvas.clientWidth || 680;
+  const height = canvas.clientHeight || 520;
+  const model = buildGraphModel(rows);
+  model.view = model.view || fitGraphView(model, width, height);
+  state.graph = model;
+  canvas.innerHTML = `<svg class="graph" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Asserted relationships around ${esc(preferredLabel(state.selected))}. Drag or use arrow keys to pan, scroll or press plus and minus to zoom, drag a node or move it with arrow keys to rearrange.">
+    <defs>
+      <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker>
+      <pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern>
+    </defs>
+    <rect class="graph-backdrop" x="-50000" y="-50000" width="100000" height="100000" fill="url(#graph-dots)"></rect>
+    <g class="graph-links">${graphLinksMarkup(model)}</g>
+    <g class="graph-nodes">${[...model.nodes.values()].map(graphNodeMarkup).join("")}</g>
+  </svg>
+  <div class="graph-hint" aria-hidden="true">Drag to pan · Scroll to zoom · Drag nodes to rearrange · Dashed border = imported</div>`;
+}
+
+function revealSelection() {
+  if (!state.selected) return;
+  byId("details")?.classList.remove("closed");
+  let row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
+  if (!row && (state.search || state.sourceFilter !== "all")) {
+    state.search = "";
+    byId("search").value = "";
+    state.sourceFilter = "all";
+    byId("source-filter").value = "all";
+    renderNavigator();
+    row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
+  }
+  if (row) {
+    row.scrollIntoView({ block: "center" });
+    row.focus();
+  } else showToast(`${preferredLabel(state.selected)} is not in the ${state.mode} list; switch view to find it.`);
+}
+
+const THEMES = ["system", "light", "dark"];
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (!root) return;
+  if (theme === "light" || theme === "dark") root.dataset.theme = theme;
+  else delete root.dataset.theme;
+  const button = byId("theme-button");
+  if (button) {
+    button.setAttribute("aria-label", `Theme: ${theme}`);
+    button.title = `Theme: ${theme} (click to change)`;
+  }
+}
+
+function cycleTheme() {
+  const current = localStorage.getItem("ontology-studio:theme") || "system";
+  const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+  localStorage.setItem("ontology-studio:theme", next);
+  applyTheme(next);
+  showToast(`Theme: ${next}${next === "system" ? " (follows your operating system)" : ""}.`);
+}
+
+const PANEL_LIMITS = { nav: [200, 480], details: [300, 640] };
+
+function setPanelWidth(which, width) {
+  const [min, max] = PANEL_LIMITS[which];
+  const value = Math.round(Math.min(max, Math.max(min, width)));
+  document.documentElement.style.setProperty(which === "nav" ? "--nav-w" : "--details-w", `${value}px`);
+  const handle = document.querySelector(`[data-resize="${which}"]`);
+  handle?.setAttribute("aria-valuenow", String(value));
+  handle?.setAttribute("aria-valuemin", String(min));
+  handle?.setAttribute("aria-valuemax", String(max));
+  const widths = (() => { try { return JSON.parse(localStorage.getItem("ontology-studio:panel-widths") || "{}"); } catch { return {}; } })();
+  widths[which] = value;
+  localStorage.setItem("ontology-studio:panel-widths", JSON.stringify(widths));
+  return value;
+}
+
+function panelWidth(which) {
+  const element = which === "nav" ? document.querySelector(".navigator") : byId("details");
+  return element.getBoundingClientRect().width;
+}
+
+function bindPanelResizing() {
+  document.querySelectorAll("[data-resize]").forEach((handle) => {
+    const which = handle.dataset.resize;
+    handle.setAttribute("aria-valuenow", String(Math.round(panelWidth(which))));
+    handle.setAttribute("aria-valuemin", String(PANEL_LIMITS[which][0]));
+    handle.setAttribute("aria-valuemax", String(PANEL_LIMITS[which][1]));
+    handle.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      const startX = event.clientX;
+      const startWidth = panelWidth(which);
+      handle.classList.add("active");
+      const onMove = (move) => setPanelWidth(which, startWidth + (which === "nav" ? 1 : -1) * (move.clientX - startX));
+      const onUp = () => {
+        handle.classList.remove("active");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        if (state.layout === "graph" && state.selected) renderCanvas();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    handle.addEventListener("keydown", (event) => {
+      const delta = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      setPanelWidth(which, panelWidth(which) + (which === "nav" ? delta : -delta) * (event.shiftKey ? 4 : 1));
+    });
+    handle.addEventListener("dblclick", () => {
+      document.documentElement.style.removeProperty(which === "nav" ? "--nav-w" : "--details-w");
+      const widths = (() => { try { return JSON.parse(localStorage.getItem("ontology-studio:panel-widths") || "{}"); } catch { return {}; } })();
+      delete widths[which];
+      localStorage.setItem("ontology-studio:panel-widths", JSON.stringify(widths));
+    });
+  });
+}
+
+function bindGraphInteractions() {
+  const canvas = byId("canvas");
+  const toWorld = (svg, clientX, clientY) => {
+    const point = svg.createSVGPoint();
+    point.x = clientX;
+    point.y = clientY;
+    return point.matrixTransform(svg.getScreenCTM().inverse());
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    const svg = event.target.closest("svg.graph");
+    if (!svg || event.button !== 0 || !state.graph) return;
+    hideHelp();
+    const nodeEl = event.target.closest(".graph-node");
+    const start = toWorld(svg, event.clientX, event.clientY);
+    const node = nodeEl ? state.graph.nodes.get(nodeEl.dataset.node) : null;
+    const origin = node ? { x: node.x, y: node.y } : { ...state.graph.view };
+    const startClient = { x: event.clientX, y: event.clientY };
+    let moved = false;
+    svg.classList.add(node ? "dragging-node" : "panning");
+    const onMove = (move) => {
+      if (!moved && Math.hypot(move.clientX - startClient.x, move.clientY - startClient.y) < 4) return;
+      moved = true;
+      if (node) {
+        const point = toWorld(svg, move.clientX, move.clientY);
+        moveGraphNode(node.key, origin.x + point.x - start.x, origin.y + point.y - start.y);
+      } else {
+        const scale = state.graph.view.w / svg.getBoundingClientRect().width;
+        state.graph.view = { ...origin, x: origin.x - (move.clientX - startClient.x) * scale, y: origin.y - (move.clientY - startClient.y) * scale };
+        applyGraphView();
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      svg.classList.remove("dragging-node", "panning");
+      if (!moved) return;
+      // A drag must not also select the node it started on.
+      const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+  canvas.addEventListener("wheel", (event) => {
+    const svg = event.target.closest("svg.graph");
+    if (!svg || !state.graph) return;
+    event.preventDefault();
+    const point = toWorld(svg, event.clientX, event.clientY);
+    zoomGraph(Math.exp(event.deltaY * 0.0015), point.x, point.y);
+  }, { passive: false });
+  canvas.addEventListener("keydown", (event) => {
+    if (!state.graph || !event.target.closest("svg.graph")) return;
+    const nodeEl = event.target.closest(".graph-node");
+    if (nodeEl && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      if (nodeEl.dataset.select) selectEntity(nodeEl.dataset.select);
+      return;
+    }
+    if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomGraph(0.8); return; }
+    if (event.key === "-") { event.preventDefault(); zoomGraph(1.25); return; }
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const distance = (event.shiftKey ? 60 : 20) * state.graph.view.w / 800;
+    const node = nodeEl ? state.graph.nodes.get(nodeEl.dataset.node) : null;
+    if (node) moveGraphNode(node.key, node.x + step[0] * distance, node.y + step[1] * distance);
+    else panGraph(step[0] * distance, step[1] * distance);
+  });
 }
 
 function truncate(value, length) {
@@ -2132,6 +2614,7 @@ function renderDetails() {
   const editable = !entity.imported;
   details.innerHTML = `
     <div class="details-header">
+      <button class="icon-button details-close" data-act="close-details" aria-label="Close details">×</button>
       <div class="badge ${editable ? "local" : ""}">${editable ? "Editable local" : "Read-only import"}</div>
       <h2>${esc(entity.label)}</h2>
       <span class="iri">${esc(entity.iri)}</span>
@@ -2143,8 +2626,8 @@ function renderDetails() {
     <section class="detail-section">
       <h3>Identity</h3>
       <dl class="detail-grid">
-        <dt>Label</dt><dd>${esc(entity.label)} <button class="help-button" data-act="copy" data-copy="${esc(entity.label)}" title="Copy label">⧉</button></dd>
-        <dt>IRI</dt><dd>${esc(entity.iri)} <button class="help-button" data-act="copy" data-copy="${esc(entity.iri)}" title="Copy IRI">⧉</button></dd>
+        <dt>Label</dt><dd>${esc(entity.label)} <button class="help-button" data-act="copy" data-copy="${esc(entity.label)}" title="Copy label" aria-label="Copy label">⧉</button></dd>
+        <dt>IRI</dt><dd>${esc(entity.iri)} <button class="help-button" data-act="copy" data-copy="${esc(entity.iri)}" title="Copy IRI" aria-label="Copy IRI">⧉</button></dd>
         <dt>CURIE</dt><dd>${esc(curie(entity.iri))}</dd>
         <dt>Sources</dt><dd>${esc(sourceNames.join(", "))}</dd>
       </dl>
@@ -2159,7 +2642,7 @@ function renderDetails() {
     <section class="detail-section">
       <h3>Actions</h3>
       ${editable ? renderEditorActions(kind) : `<p class="muted">Imported entities are searchable and may be referenced, but cannot be renamed or redefined without a separate local copy.</p>`}
-      <div class="button-row"><button class="small" data-act="copy-entity-turtle">Copy Turtle</button><button class="small" data-act="export-branch">Export branch</button><button class="small" data-act="pin-entity">Pin view</button>${editable ? `<button class="small" data-act="change-iri">Change IRI</button><button class="small danger" data-act="deprecate" data-help="deprecate">Deprecate</button>` : ""}</div>
+      <div class="button-row"><button class="small" data-act="copy-entity-turtle">Copy Turtle</button><button class="small" data-act="export-branch">Export branch</button><button class="small" data-act="toggle-pin" aria-pressed="${Boolean(state.project.views?.[entity.iri])}">${state.project.views?.[entity.iri] ? "Unpin" : "Pin"}</button>${editable ? `<button class="small" data-act="change-iri">Change IRI</button><button class="small danger" data-act="deprecate" data-help="deprecate">Deprecate</button>` : ""}</div>
     </section>
     <section class="detail-section">
       <h3>Validation findings</h3>
@@ -2268,6 +2751,7 @@ function openNewWorkspace() {
 }
 
 function openWorkspaceMenu() {
+  const previous = state.previousWorkspace;
   openModal("Workspace", `
     <div class="stack">
       <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(state.project.baseIRI)}</span></div>
@@ -2277,6 +2761,8 @@ function openWorkspaceMenu() {
       <button data-act="run-checks">Run structural checks</button>
       <button data-act="reopen">Reopen exported workspace ZIP</button>
       <button data-act="recover">Recover last valid autosave</button>
+      <button data-act="restore-previous" ${previous ? "" : "disabled"}>Restore previous workspace${previous ? ` · "${esc(previous.title)}", ${esc(new Date(previous.savedAt).toLocaleString())}` : " · none stored"}</button>
+      <button class="danger" data-act="reset-workspace">Reset workspace…</button>
     </div>`,
     '<button value="cancel">Close</button>');
 }
@@ -2468,18 +2954,38 @@ function openQc() {
 
 function openCommandPalette() {
   const commands = [
-    ["new", "New workspace", "new-workspace"],
-    ["import", "Import Turtle or ontology preset", "import"],
-    ["export", "Export workspace", "export"],
-    ["add", "Add entity", "add-entity"],
-    ["namespace", "Manage namespaces", "namespaces"],
-    ["qc", "Run structural checks", "run-checks"],
-    ["module", "Add module", "add-module"],
-    ["graph", "Show graph", "layout-graph"],
-    ["list", "Show relationship list", "layout-list"],
+    ["Search entities", "focus-search", "/"],
+    ["Add entity", "add-entity", ""],
+    ["Import Turtle or ontology preset", "import", ""],
+    ["Export workspace", "export", ""],
+    ["Run structural checks", "run-checks", ""],
+    ["Undo", "undo", "Ctrl Z"],
+    ["Redo", "redo", "Ctrl Y"],
+    ["Show graph", "layout-graph", ""],
+    ["Show relationship list", "layout-list", ""],
+    ["Fit graph to view", "fit", ""],
+    ["Reset graph layout", "reset-view", ""],
+    ["Change theme", "theme", ""],
+    ["Manage namespaces", "namespaces", ""],
+    ["Add module", "add-module", ""],
+    ["New workspace", "new-workspace", ""],
+    ["Reset workspace", "reset-workspace", ""],
+    ["Restore previous workspace", "restore-previous", ""],
   ];
-  openModal("Command palette", `<div class="palette"><input id="command-search" placeholder="Type a command" autocomplete="off"><div class="palette-results">${commands.map(([key, label, action]) => `<button class="palette-result" data-act="${action}"><span>${esc(label)}</span><kbd>${esc(key)}</kbd></button>`).join("")}</div></div>`, '<button value="cancel">Close</button>');
-  setTimeout(() => byId("command-search")?.focus(), 0);
+  openModal("Command palette", `<div class="palette"><input id="command-search" placeholder="Type a command, then use ↑ ↓ and Enter" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="palette-results" aria-autocomplete="list"><div class="palette-results" id="palette-results" role="listbox" aria-label="Commands">${commands.map(([label, action, keys], index) => `<button class="palette-result" role="option" id="palette-option-${index}" data-act="${action}" aria-selected="${index === 0}"><span>${esc(label)}</span>${keys ? `<kbd>${esc(keys)}</kbd>` : ""}</button>`).join("")}</div></div>`, '<button value="cancel">Close</button>');
+  setTimeout(() => { byId("command-search")?.focus(); movePaletteSelection(0); }, 0);
+}
+
+function movePaletteSelection(delta) {
+  const visible = [...byId("modal").querySelectorAll(".palette-result")].filter((row) => !row.hidden);
+  if (!visible.length) return null;
+  const current = visible.findIndex((row) => row.getAttribute("aria-selected") === "true");
+  const next = delta === 0 ? 0 : (Math.max(current, 0) + delta + visible.length) % visible.length;
+  byId("modal").querySelectorAll(".palette-result").forEach((row) => row.setAttribute("aria-selected", "false"));
+  visible[next].setAttribute("aria-selected", "true");
+  visible[next].scrollIntoView({ block: "nearest" });
+  byId("command-search")?.setAttribute("aria-activedescendant", visible[next].id);
+  return visible[next];
 }
 
 /* ── Event handlers ───────────────────────────────────────────────────────── */
@@ -2501,6 +3007,7 @@ async function performAction(action, target) {
       case "redo": redo(); break;
       case "run-checks": runQualityChecks(); openQc(); break;
       case "dismiss-banner": setBanner(""); break;
+      case "close-details": byId("details").classList.add("closed"); break;
       case "edit-label":
         openModal("Rename label", `<div class="form-grid"><label>Label</label><input name="label" value="${esc(preferredLabel(state.selected))}"></div>`,
           '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-label">Save label</button>');
@@ -2534,19 +3041,40 @@ async function performAction(action, target) {
       case "change-iri": openChangeIri(); break;
       case "deprecate": openDeprecate(); break;
       case "export-branch": await exportEntityBranch(state.selected); break;
-      case "pin-entity":
-        state.project.views[state.selected] = { layout: state.layout, savedAt: new Date().toISOString() };
-        setDirty(); showToast("Entity view pinned."); break;
+      case "toggle-pin":
+        if (state.project.views[state.selected]) delete state.project.views[state.selected];
+        else state.project.views[state.selected] = { layout: state.layout, savedAt: new Date().toISOString() };
+        setDirty(); renderNavigator(); renderDetails(); break;
+      case "open-qc": openQc(); break;
+      case "reveal-selection": revealSelection(); break;
+      case "theme": cycleTheme(); break;
+      case "focus-search": byId("search").focus(); break;
       case "fit":
-      case "reset-view": state.graphExpanded = false; renderCanvas(); break;
-      case "expand": state.graphExpanded = !state.graphExpanded; renderCanvas(); break;
+        if (state.graph && state.layout === "graph") {
+          state.graph.view = fitGraphView(state.graph, byId("canvas").clientWidth || 680, byId("canvas").clientHeight || 520);
+          applyGraphView();
+        }
+        break;
+      case "zoom-in": zoomGraph(0.8); break;
+      case "zoom-out": zoomGraph(1.25); break;
+      case "reset-view": if (state.selected) forgetGraphLayout(state.selected); state.graph = null; state.graphExpanded = false; renderCanvas(); break;
+      case "expand": state.graphExpanded = !state.graphExpanded; if (state.graph) state.graph.view = null; renderCanvas(); break;
       case "load-more-entities": state.listLimit += 300; renderNavigator(); break;
       case "layout-graph": state.layout = "graph"; renderCanvas(); closeModal(); break;
       case "layout-list": state.layout = "list"; renderCanvas(); closeModal(); break;
       case "confirm-new-workspace":
-        state.project = createWorkspace({ title: formValue("title"), description: formValue("description"), baseIRI: formValue("base") });
-        loadAllStores(); state.undo = []; state.redo = []; state.selected = null; state.qc = null;
-        setDirty(); closeModal(); render(); break;
+        await replaceProject(createWorkspace({ title: formValue("title"), description: formValue("description"), baseIRI: formValue("base") }), "created a new workspace");
+        closeModal(); break;
+      case "reset-workspace": openResetWorkspace(); break;
+      case "confirm-reset-workspace": {
+        const backup = byId("modal").querySelector('[name="backup"]')?.checked;
+        if (backup) await backupWorkspaceZip();
+        await replaceProject(createWorkspace({ baseIRI: state.project.baseIRI }), "reset the workspace");
+        closeModal();
+        showToast(backup ? "Workspace reset. A backup ZIP was downloaded and the old workspace can be restored from the Workspace menu." : "Workspace reset. The old workspace can be restored from the Workspace menu.");
+        break;
+      }
+      case "restore-previous": await restorePreviousWorkspace(); closeModal(); break;
       case "confirm-add-module": {
         const name = formValue("name").trim();
         if (!name || state.project.modules.some((module) => module.name === name)) throw new Error("Module name must be unique.");
@@ -2625,7 +3153,7 @@ async function performAction(action, target) {
         const recovery = await idbGet("recovery");
         if (!recovery?.project) throw new Error("No recovery snapshot is available.");
         if (!confirm(`Restore autosave from ${new Date(recovery.savedAt).toLocaleString()}? Current unsaved changes will be replaced.`)) return;
-        state.project = recovery.project; loadAllStores(); setDirty(); render(); closeModal(); break;
+        await replaceProject(recovery.project, "recovered the last autosave"); closeModal(); break;
       }
       default:
         break;
@@ -2709,6 +3237,8 @@ async function init() {
     if (!restored) state.project = createWorkspace();
     initWorker();
     loadAllStores();
+    const previous = await idbGet("previous-workspace");
+    if (previous?.project) state.previousWorkspace = { title: previous.project.title, savedAt: previous.savedAt, reason: previous.reason };
     const lastSelection = localStorage.getItem("ontology-studio:last-selection");
     if (lastSelection && state.indexes.entities.has(lastSelection)) state.selected = lastSelection;
     bindEvents();
@@ -2722,11 +3252,13 @@ async function init() {
 }
 
 function bindEvents() {
+  bindGraphInteractions();
+  bindPanelResizing();
+  applyTheme(localStorage.getItem("ontology-studio:theme") || "system");
   document.addEventListener("click", async (event) => {
     const tab = event.target.closest("[data-view]");
     if (tab) {
       state.mode = tab.dataset.view;
-      document.querySelectorAll("[data-view]").forEach((button) => button.classList.toggle("active", button === tab));
       state.selected = null;
       render();
       return;
@@ -2734,7 +3266,6 @@ function bindEvents() {
     const layout = event.target.closest("[data-layout]");
     if (layout) {
       state.layout = layout.dataset.layout;
-      document.querySelectorAll("[data-layout]").forEach((button) => button.classList.toggle("active", button === layout));
       renderCanvas();
       return;
     }
@@ -2757,6 +3288,7 @@ function bindEvents() {
     if (action) {
       event.preventDefault();
       hideHelp();
+      if (action.closest(".palette-result")) closeModal();
       await performAction(action.dataset.act, action);
     }
   });
@@ -2795,12 +3327,21 @@ function bindEvents() {
       byId("modal").querySelectorAll(".palette-result").forEach((row) => {
         row.hidden = !row.textContent.toLowerCase().includes(query);
       });
+      movePaletteSelection(0);
     }
   });
 
   document.addEventListener("keydown", (event) => {
     const tag = event.target.tagName;
     const editing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+    if (event.target.id === "command-search" && ["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === "Enter") {
+        const chosen = byId("modal").querySelector('.palette-result[aria-selected="true"]:not([hidden])');
+        chosen?.click();
+      } else movePaletteSelection(event.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
       event.preventDefault(); openCommandPalette(); return;
     }
@@ -2813,22 +3354,27 @@ function bindEvents() {
     if (event.key === "/" && !editing) {
       event.preventDefault(); byId("search").focus(); return;
     }
-    if (event.key === "Escape") hideHelp();
+    if (event.key === "Escape") cancelHelp();
   });
 
+  let helpTimer = 0;
+  const scheduleHelp = (key, x, y) => {
+    clearTimeout(helpTimer);
+    helpTimer = setTimeout(() => showHelp(key, x, y, { subject: state.selected }), 500);
+  };
+  const cancelHelp = () => { clearTimeout(helpTimer); hideHelp(); };
   document.addEventListener("mouseover", (event) => {
     const help = event.target.closest("[data-help]");
     const edge = event.target.closest("[data-edge]");
     const action = event.target.closest("[data-act]");
-    if (help) showHelp(help.dataset.help, event.clientX, event.clientY, { subject: state.selected });
-    else if (edge) {
-      const relation = predicateName(edge.dataset.edge);
-      showHelp(relation, event.clientX, event.clientY, { subject: state.selected });
-    } else if (action) showHelp(action.dataset.act, event.clientX, event.clientY, { subject: state.selected });
+    if (help) scheduleHelp(help.dataset.help, event.clientX, event.clientY);
+    else if (edge) scheduleHelp(predicateName(edge.dataset.edge), event.clientX, event.clientY);
+    else if (action) scheduleHelp(action.dataset.act, event.clientX, event.clientY);
   });
   document.addEventListener("mouseout", (event) => {
-    if (event.target.closest("[data-help],[data-edge],[data-act]")) hideHelp();
+    if (event.target.closest("[data-help],[data-edge],[data-act]")) cancelHelp();
   });
+  document.addEventListener("pointerdown", cancelHelp, true);
   document.addEventListener("focusin", (event) => {
     const help = event.target.closest("[data-help]");
     const action = event.target.closest("[data-act]");
@@ -2836,9 +3382,9 @@ function bindEvents() {
     if (!help && !action && !edge) return;
     const target = help || action || edge;
     const rect = target.getBoundingClientRect();
-    showHelp(help?.dataset.help || action?.dataset.act || predicateName(edge.dataset.edge), rect.left, rect.bottom, { subject: state.selected });
+    scheduleHelp(help?.dataset.help || action?.dataset.act || predicateName(edge.dataset.edge), rect.left, rect.bottom);
   });
-  document.addEventListener("focusout", hideHelp);
+  document.addEventListener("focusout", cancelHelp);
 
   byId("modal-body").addEventListener("dragover", (event) => {
     if (event.target.closest("#drop-zone")) {
