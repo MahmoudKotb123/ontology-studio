@@ -76,6 +76,7 @@ const ACTION_HELP = {
   "redo": ["Redo", "Reapplies the most recently undone local command.", "Redo an IRI reference rewrite after reviewing it."],
   "change-iri": ["Change IRI", "Shows the reference count, then rewrites all local assertions that use the IRI.", "Replace an imported temporary IRI with a final stable local IRI."],
   "deprecate": ["Deprecate entity", "Marks an IRI obsolete while preserving historical references and an optional replacement.", "Deprecate LegacyCustomer and point to Customer."],
+  "confirm-deprecate": ["Confirm deprecation", "Asserts owl:deprecated true on this IRI and, if a replacement is chosen, IAO 'term replaced by' pointing to it. Nothing is deleted and existing references stay valid.", "Deprecate LegacyCustomer with Customer as its replacement."],
   "export-workspace": ["Export workspace", "Creates a ZIP containing the manifest, modules, imports and latest QC report.", "Move the workspace to another browser using the exported ZIP."],
   "close-details": ["Close details", "Hides the details drawer on narrow screens; the selection is kept.", "Close the drawer to see the whole relationship graph, then select any entity to reopen it."],
   "fit": ["Fit to view", "Zooms and centres the graph so every visible node fits the canvas.", "Fit after dragging nodes far apart."],
@@ -205,6 +206,10 @@ function showHelp(key, x, y, context = {}) {
     "The command acts on the active workspace or selected entity.",
   ];
   const tip = byId("tooltip");
+  // A modal <dialog> sits in the browser top layer, above any z-index; host the tooltip inside it while open.
+  const modal = byId("modal");
+  const host = modal?.open ? modal : document.body;
+  if (host && tip.parentElement !== host) host.appendChild(tip);
   const example = context.subject && key === "add-parent"
     ? `${curie(context.subject)} is a subclass of <candidate>.`
     : item[2];
