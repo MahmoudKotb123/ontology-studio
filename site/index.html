@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Local-first OWL 2 DL Turtle workspace for browsing, authoring and validating ontologies.">
+  <title>Ontology Studio</title>
+  <link rel="stylesheet" href="src/styles.css">
+  <script defer src="vendor/n3.min.js"></script>
+  <script defer src="src/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">OS</span>
+      <span>Ontology Studio</span>
+      <span class="build-note" id="build-note"></span>
+    </div>
+    <div class="workspace-controls">
+      <button class="ghost" data-act="new-workspace">New</button>
+      <button class="ghost" data-act="workspace-menu" id="workspace-menu">Workspace</button>
+      <select id="module-select" aria-label="Active editable module"></select>
+    </div>
+    <nav class="mode-tabs" aria-label="Ontology view">
+      <button data-view="TBox" class="active">TBox</button>
+      <button data-view="ABox">ABox</button>
+      <button data-view="RBox">RBox</button>
+    </nav>
+    <div class="global-actions">
+      <button class="icon-button" data-act="command" aria-label="Open command palette" title="Command palette (Ctrl+K)">⌘</button>
+      <button class="icon-button" data-act="undo" aria-label="Undo" title="Undo (Ctrl+Z)">↶</button>
+      <button class="icon-button" data-act="redo" aria-label="Redo" title="Redo (Ctrl+Y)">↷</button>
+      <button class="ghost" data-act="import">Import</button>
+      <button class="primary" data-act="export">Export</button>
+    </div>
+  </header>
+
+  <section id="status-strip" class="status-strip" aria-live="polite"></section>
+
+  <main id="main" class="studio">
+    <aside class="navigator" aria-label="Entity navigator">
+      <div class="navigator-tools">
+        <label class="search-box">
+          <span class="sr-only">Search entities</span>
+          <input id="search" type="search" autocomplete="off" placeholder="Search label, CURIE or IRI">
+          <span aria-hidden="true">/</span>
+        </label>
+        <div class="navigator-row">
+          <select id="source-filter" aria-label="Entity source">
+            <option value="all">All sources</option>
+            <option value="local">Local modules</option>
+            <option value="import">Imports</option>
+          </select>
+          <button class="icon-button" data-act="add-entity" aria-label="Add entity">+</button>
+        </div>
+        <label class="search-scope"><input id="search-definitions" type="checkbox"> Include definitions in search</label>
+      </div>
+      <div id="entity-list" class="entity-list" role="listbox" aria-label="Entities"></div>
+    </aside>
+
+    <section class="canvas-shell" aria-label="Asserted relationship view">
+      <div class="canvas-toolbar">
+        <div>
+          <strong id="canvas-title">Select an entity</strong>
+          <span id="canvas-summary" class="muted"></span>
+        </div>
+        <div class="segmented" aria-label="Display mode">
+          <button data-layout="graph" class="active">Graph</button>
+          <button data-layout="list">List</button>
+        </div>
+        <div>
+          <button class="ghost small" data-act="fit">Fit</button>
+          <button class="ghost small" data-act="expand">Expand</button>
+          <button class="ghost small" data-act="reset-view">Reset</button>
+        </div>
+      </div>
+      <div id="canvas" class="canvas"></div>
+    </section>
+
+    <aside class="details" id="details" aria-label="Selected entity details">
+      <div class="empty-state">
+        <h2>No entity selected</h2>
+        <p>Choose a class, individual or property to inspect its asserted relationships.</p>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span id="save-state">Local-only</span>
+    <span id="qc-state">Checks not run</span>
+    <span id="selection-state"></span>
+  </footer>
+
+  <dialog id="modal">
+    <form method="dialog" class="modal-shell">
+      <header class="modal-header">
+        <h2 id="modal-title"></h2>
+        <button value="cancel" class="icon-button" aria-label="Close dialog">×</button>
+      </header>
+      <div id="modal-body" class="modal-body"></div>
+      <footer id="modal-actions" class="modal-actions"></footer>
+    </form>
+  </dialog>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="application/json" id="built-in-presets">
+    [
+      {
+        "id": "bfo-2020",
+        "name": "BFO 2020",
+        "release": "release-2024-01-29",
+        "url": "https://raw.githubusercontent.com/BFO-ontology/BFO-2020/release-2024-01-29/src/owl/bfo-core.ttl",
+        "ontologyIri": "http://purl.obolibrary.org/obo/bfo.owl",
+        "versionIri": "http://purl.obolibrary.org/obo/bfo/2020/bfo-core.ttl",
+        "releasePage": "https://github.com/BFO-ontology/BFO-2020/releases/tag/release-2024-01-29"
+      },
+      {
+        "id": "cco-v2-2",
+        "name": "Common Core Ontologies",
+        "release": "v2.2",
+        "url": "https://github.com/CommonCoreOntology/CommonCoreOntologies/releases/download/v2.2/CommonCoreOntologiesMerged-2.2.ttl",
+        "ontologyIri": "https://www.commoncoreontologies.org/CommonCoreOntologiesMerged",
+        "versionIri": "https://www.commoncoreontologies.org/2026-08-13/CommonCoreOntologiesMerged",
+        "releasePage": "https://github.com/CommonCoreOntology/CommonCoreOntologies/releases/tag/v2.2"
+      },
+      {
+        "id": "iao-2026-03-30",
+        "name": "Information Artifact Ontology",
+        "release": "v2026-03-30",
+        "url": "https://raw.githubusercontent.com/information-artifact-ontology/IAO/v2026-03-30/iao.owl",
+        "ontologyIri": "http://purl.obolibrary.org/obo/iao.owl",
+        "versionIri": "http://purl.obolibrary.org/obo/iao/2026-03-30/iao.owl",
+        "releasePage": "https://github.com/information-artifact-ontology/IAO/releases/tag/v2026-03-30"
+      }
+    ]
+  </script>
+</body>
+</html>

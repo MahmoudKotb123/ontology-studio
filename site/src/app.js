@@ -1,0 +1,2885 @@
+"use strict";
+
+/* ── Constants and state ──────────────────────────────────────────────────── */
+
+const APP_NAME = "Ontology Studio";
+const SCHEMA_VERSION = 1;
+const DB_NAME = "ontology-studio";
+const DB_VERSION = 1;
+const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const RDFS = "http://www.w3.org/2000/01/rdf-schema#";
+const OWL = "http://www.w3.org/2002/07/owl#";
+const XSD = "http://www.w3.org/2001/XMLSchema#";
+const RDF_TYPE = RDF + "type";
+const RDFS_LABEL = RDFS + "label";
+const RDFS_COMMENT = RDFS + "comment";
+const RDFS_SUBCLASS = RDFS + "subClassOf";
+const RDFS_SUBPROP = RDFS + "subPropertyOf";
+const RDFS_DOMAIN = RDFS + "domain";
+const RDFS_RANGE = RDFS + "range";
+const SKOS_DEF = "http://www.w3.org/2004/02/skos/core#definition";
+const IAO_DEF = "http://purl.obolibrary.org/obo/IAO_0000115";
+const ENTITY_TYPES = {
+  TBox: [OWL + "Class"],
+  RBox: [OWL + "ObjectProperty", OWL + "DatatypeProperty", OWL + "AnnotationProperty"],
+  ABox: [OWL + "NamedIndividual"],
+};
+const TYPE_KIND = new Map([
+  [OWL + "Class", "class"],
+  [OWL + "ObjectProperty", "objectProperty"],
+  [OWL + "DatatypeProperty", "datatypeProperty"],
+  [OWL + "AnnotationProperty", "annotationProperty"],
+  [OWL + "NamedIndividual", "individual"],
+]);
+const CHARACTERISTICS = [
+  [OWL + "FunctionalProperty", "Functional"],
+  [OWL + "InverseFunctionalProperty", "Inverse functional"],
+  [OWL + "TransitiveProperty", "Transitive"],
+  [OWL + "SymmetricProperty", "Symmetric"],
+  [OWL + "AsymmetricProperty", "Asymmetric"],
+  [OWL + "ReflexiveProperty", "Reflexive"],
+  [OWL + "IrreflexiveProperty", "Irreflexive"],
+];
+const DEFAULT_PREFIXES = {
+  owl: OWL,
+  rdf: RDF,
+  rdfs: RDFS,
+  xsd: XSD,
+};
+const HELP = {
+  "add-parent": ["Add parent", "Adds an asserted subclass relationship.", "Battery is a subclass of Physical Entity."],
+  "equivalent-class": ["Equivalent class", "Declares a necessary-and-sufficient definition; a reasoner may classify more instances under it.", "Battery-powered Vehicle is equivalent to Vehicle with a Battery power source."],
+  "add-domain": ["Set domain", "Entails that every subject using this property belongs to the domain class; it does not reject data.", "A subject of has part becomes a Material Entity."],
+  "add-range": ["Set range", "Entails that every object of this property belongs to the range class; it does not reject data.", "An object of occurs in becomes a Site."],
+  "restriction-some": ["Some values from", "Requires at least one value of the stated kind.", "A Person has at least one Role."],
+  "restriction-only": ["Only values from", "Restricts every existing value, but does not require a value to exist.", "Every recorded ingredient must be a Material Entity; zero ingredients still satisfies this axiom."],
+  "property-chain": ["Property chain", "Composes properties in order to imply a result property.", "located in followed by part of implies located in."],
+  "deprecate": ["Deprecate entity", "Keeps the IRI stable while marking it obsolete and naming a replacement.", "LegacyCustomer remains usable; new work points to Customer."],
+  "remove-namespace": ["Remove namespace mapping", "Removes only the prefix alias; full IRIs remain unchanged.", "Removing cco: displays the complete CCO IRI."],
+  "blank-nodes": ["Structural blank nodes", "OWL restrictions and RDF lists may use internal blank nodes. They are never editable entities.", "A restriction node represents `has part some Battery` without exposing the node."],
+  "subClassOf": ["Subclass", "Asserts a necessary class condition; it does not by itself classify every matching instance.", "Battery is a subclass of Material Entity."],
+  "equivalentClass": ["Equivalent class", "A necessary-and-sufficient definition that may classify additional instances.", "Battery-powered Vehicle is equivalent to its defining class expression."],
+  "domain": ["Domain", "Entails a subject type; it is not a closed-world rejection rule.", "A subject using has part becomes an entity of the declared domain."],
+  "range": ["Range", "Entails an object type; it is not a closed-world rejection rule.", "An object of occurs in becomes an entity of the declared range."],
+  "sameAs": ["Same as", "Declares identity between individuals. They denote one individual in OWL.", "A legacy customer record may be the same individual as the new customer record."],
+  "differentFrom": ["Different from", "Declares that two individual IRIs denote distinct individuals.", "Two separately identified battery units are different from each other."],
+};
+const ACTION_HELP = {
+  "new-workspace": ["New workspace", "Creates an empty local-first ontology project after confirmation.", "Create a project for a bounded domain and choose its base IRI."],
+  "add-entity": ["Add entity", "Allocates a stable IRI and adds a named class, individual or property to the active module.", "Add Battery as an owl:Class under the configured TERM pattern."],
+  "add-module": ["Add module", "Adds a separate editable Turtle document to the current workspace.", "Keep individuals in an individuals module and classes in a domain module."],
+  "namespaces": ["Manage namespaces", "Edits display prefixes and serialisation aliases without changing entity identities.", "Map ex: to the workspace base IRI."],
+  "import": ["Import", "Previews and commits local files, pasted Turtle or a pinned ontology atomically.", "Import BFO as a read-only source before writing local axioms."],
+  "export": ["Export", "Offers module, combined, branch or complete-workspace export after QC.", "Export the whole workspace ZIP for backup and reopen."],
+  "run-checks": ["Run checks", "Runs structural and profile checks. It does not run a DL reasoner.", "Run checks before a Turtle or ZIP export."],
+  "undo": ["Undo", "Reverses the latest local command and preserves the command in redo history.", "Undo a newly added parent assertion."],
+  "redo": ["Redo", "Reapplies the most recently undone local command.", "Redo an IRI reference rewrite after reviewing it."],
+  "change-iri": ["Change IRI", "Shows the reference count, then rewrites all local assertions that use the IRI.", "Replace an imported temporary IRI with a final stable local IRI."],
+  "deprecate": ["Deprecate entity", "Marks an IRI obsolete while preserving historical references and an optional replacement.", "Deprecate LegacyCustomer and point to Customer."],
+  "export-workspace": ["Export workspace", "Creates a ZIP containing the manifest, modules, imports and latest QC report.", "Move the workspace to another browser using the exported ZIP."],
+};
+
+let state = {
+  project: null,
+  stores: new Map(),
+  aggregate: new Map(),
+  indexes: emptyIndexes(),
+  selected: null,
+  mode: "TBox",
+  layout: "graph",
+  sourceFilter: "all",
+  search: "",
+  searchDefinitions: false,
+  listLimit: 300,
+  graphExpanded: false,
+  undo: [],
+  redo: [],
+  dirty: false,
+  saveTimer: null,
+  worker: null,
+  db: null,
+  qc: null,
+  commands: [],
+};
+
+function emptyIndexes() {
+  return {
+    entities: new Map(),
+    incoming: new Map(),
+    outgoing: new Map(),
+    types: new Map(),
+    labels: new Map(),
+    localNames: new Map(),
+    sources: new Map(),
+  };
+}
+
+/* ── Browser utilities ────────────────────────────────────────────────────── */
+
+const byId = (id) => document.getElementById(id);
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[ch]));
+const deepClone = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+const debounce = (fn, wait) => {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), wait);
+  };
+};
+
+function showToast(message, kind = "") {
+  const box = document.createElement("div");
+  box.className = `toast ${kind}`;
+  box.textContent = message;
+  byId("toasts").appendChild(box);
+  setTimeout(() => box.remove(), 4500);
+}
+
+function setBanner(message, kind = "info") {
+  const strip = byId("status-strip");
+  strip.innerHTML = message
+    ? `<div class="banner ${kind}">${message}<button class="icon-button" data-act="dismiss-banner" aria-label="Dismiss">×</button></div>`
+    : "";
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function openModal(title, body, actions = "") {
+  byId("modal-title").textContent = title;
+  byId("modal-body").innerHTML = body;
+  byId("modal-actions").innerHTML = actions
+    || '<button value="cancel">Close</button>';
+  const dialog = byId("modal");
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
+}
+
+function closeModal() {
+  const dialog = byId("modal");
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.removeAttribute("open");
+}
+
+function formValue(name) {
+  const form = byId("modal").querySelector(`[name="${name}"]`);
+  return form ? form.value : "";
+}
+
+function checkedValues(name) {
+  return Array.from(byId("modal").querySelectorAll(`[name="${name}"]:checked`)).map((item) => item.value);
+}
+
+function showHelp(key, x, y, context = {}) {
+  const item = HELP[key] || ACTION_HELP[key] || [
+    String(key || "Action").replace(/[-_]/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase()),
+    "Executes this Ontology Studio command. Review any confirmation before applying a semantic change.",
+    "The command acts on the active workspace or selected entity.",
+  ];
+  const tip = byId("tooltip");
+  const example = context.subject && key === "add-parent"
+    ? `${curie(context.subject)} is a subclass of <candidate>.`
+    : item[2];
+  tip.innerHTML = `<strong>${esc(item[0])}</strong>${esc(item[1])}<br><span class="muted">Example: ${esc(example)}</span>`;
+  tip.style.left = `${Math.min(x + 12, innerWidth - 350)}px`;
+  tip.style.top = `${Math.min(y + 12, innerHeight - 150)}px`;
+  tip.hidden = false;
+}
+
+function hideHelp() {
+  byId("tooltip").hidden = true;
+}
+
+/* ── RDF utilities ───────────────────────────────────────────────────────── */
+
+function n3Status() {
+  return typeof N3 === "undefined"
+    ? { ok: false, why: "The vendored N3.js Turtle parser failed to load. Reopen the app from a complete deployment." }
+    : { ok: true, why: "Turtle parsing and deterministic writing are available through the vendored N3.js library." };
+}
+
+function termToJSON(term) {
+  if (!term) return null;
+  const out = { termType: term.termType, value: term.value };
+  if (term.language) out.language = term.language;
+  if (term.termType === "Literal" && term.datatype) out.datatype = term.datatype.value;
+  return out;
+}
+
+function termFromJSON(value) {
+  if (!value) return null;
+  const { namedNode, blankNode, literal, defaultGraph } = N3.DataFactory;
+  if (value.termType === "BlankNode") return blankNode(value.value);
+  if (value.termType === "DefaultGraph") return defaultGraph();
+  if (value.termType === "Literal") {
+    if (value.language) return literal(value.value, value.language);
+    const datatype = typeof value.datatype === "string" ? value.datatype : value.datatype?.value;
+    return datatype && datatype !== XSD + "string"
+      ? literal(value.value, namedNode(datatype))
+      : literal(value.value);
+  }
+  return namedNode(value.value);
+}
+
+function quadToJSON(quad) {
+  return {
+    subject: termToJSON(quad.subject),
+    predicate: termToJSON(quad.predicate),
+    object: termToJSON(quad.object),
+    graph: termToJSON(quad.graph),
+  };
+}
+
+function quadFromJSON(value) {
+  return N3.DataFactory.quad(
+    termFromJSON(value.subject),
+    termFromJSON(value.predicate),
+    termFromJSON(value.object),
+    termFromJSON(value.graph)
+  );
+}
+
+function termKey(term) {
+  if (!term) return "";
+  if (term.termType === "Literal") {
+    return `${term.termType}|${term.value}|${term.language || ""}|${term.datatype ? term.datatype.value : ""}`;
+  }
+  return `${term.termType}|${term.value}`;
+}
+
+function quadKey(quad) {
+  return [quad.subject, quad.predicate, quad.object, quad.graph].map(termKey).join(" ");
+}
+
+function turtleToken(term, prefixes = state.project?.prefixes || {}) {
+  if (!term) return "[]";
+  if (term.termType === "BlankNode") return `_:${term.value}`;
+  if (term.termType === "Literal") {
+    const escaped = String(term.value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+    let token = `"${escaped}"`;
+    if (term.language) token += `@${term.language}`;
+    else if (term.datatype && term.datatype.value !== XSD + "string") token += `^^${turtleIri(term.datatype.value, prefixes)}`;
+    return token;
+  }
+  return turtleIri(term.value, prefixes);
+}
+
+function turtleIri(iri, prefixes = state.project?.prefixes || {}) {
+  if (iri === RDF_TYPE) return "a";
+  const matches = Object.entries(prefixes || {})
+    .filter(([, base]) => String(iri).startsWith(base))
+    .sort((a, b) => b[1].length - a[1].length);
+  if (matches.length) return `${matches[0][0]}:${iri.slice(matches[0][1].length)}`;
+  return `<${iri}>`;
+}
+
+function parseTurtle(text, baseIRI = "") {
+  const n3 = n3Status();
+  if (!n3.ok) return { ok: false, error: n3.why, refused: true };
+  const prefixes = {};
+  try {
+    const quads = new N3.Parser(baseIRI ? { baseIRI } : {}).parse(String(text), null, (prefix, iri) => {
+      prefixes[prefix] = iri.value || String(iri);
+    });
+    return { ok: true, quads, prefixes };
+  } catch (error) {
+    const context = error.context || {};
+    return {
+      ok: false,
+      error: error.message || String(error),
+      line: context.line || null,
+      previous: context.previousToken?.value || "",
+    };
+  }
+}
+
+function isRdfXml(text) {
+  return /^\s*(?:<\?xml[^>]*\?>\s*)?<(?:rdf:RDF|RDF)\b/i.test(String(text));
+}
+
+function parseRdfXml(text, baseIRI = "") {
+  if (typeof DOMParser === "undefined") return { ok: false, error: "RDF/XML parsing requires a browser DOMParser." };
+  try {
+    const documentXml = new DOMParser().parseFromString(String(text), "application/xml");
+    const parserError = documentXml.querySelector("parsererror");
+    if (parserError) throw new Error(parserError.textContent || "Malformed RDF/XML.");
+    const root = documentXml.documentElement;
+    const { namedNode: n, blankNode, literal: l, quad: q } = N3.DataFactory;
+    const prefixes = {};
+    for (const attribute of Array.from(root.attributes || [])) {
+      if (attribute.name === "xmlns") prefixes[""] = attribute.value;
+      else if (attribute.name.startsWith("xmlns:")) prefixes[attribute.name.slice(6)] = attribute.value;
+    }
+    const base = root.getAttributeNS("http://www.w3.org/XML/1998/namespace", "base") || baseIRI;
+    const quads = [];
+    const bnodes = new Map();
+    const rdfIri = RDF;
+    const elementIri = (element) => `${element.namespaceURI || ""}${element.localName}`;
+    const absolute = (iri) => {
+      try { return new URL(iri, base || state.project?.baseIRI || "https://example.org/").href; }
+      catch { return iri; }
+    };
+    const blank = (id) => {
+      if (!bnodes.has(id)) bnodes.set(id, blankNode(`x${Date.now().toString(36)}${bnodes.size}`));
+      return bnodes.get(id);
+    };
+    const subjectTerm = (element) => {
+      const about = element.getAttributeNS(rdfIri, "about");
+      const id = element.getAttributeNS(rdfIri, "ID");
+      const nodeId = element.getAttributeNS(rdfIri, "nodeID");
+      if (about) return n(absolute(about));
+      if (id) return n(absolute(`#${id}`));
+      if (nodeId) return blank(nodeId);
+      return makeBlank();
+    };
+    const parseNode = (element) => {
+      const subject = subjectTerm(element);
+      if (elementIri(element) !== rdfIri + "Description") quads.push(q(subject, n(RDF_TYPE), n(elementIri(element))));
+      for (const child of Array.from(element.children || [])) {
+        const predicate = n(elementIri(child));
+        const resource = child.getAttributeNS(rdfIri, "resource");
+        const nodeId = child.getAttributeNS(rdfIri, "nodeID");
+        const parseType = child.getAttributeNS(rdfIri, "parseType");
+        if (resource) {
+          quads.push(q(subject, predicate, n(absolute(resource))));
+        } else if (nodeId) {
+          quads.push(q(subject, predicate, blank(nodeId)));
+          parseProperties(child, blank(nodeId));
+        } else if (parseType === "Collection") {
+          const terms = Array.from(child.children || []).map((item) => parseNode(item));
+          quads.push(q(subject, predicate, writeRdfList(terms, quads)));
+        } else if (child.children.length) {
+          const inline = Array.from(child.children)[0];
+          const object = parseNode(inline);
+          quads.push(q(subject, predicate, object));
+        } else {
+          const lang = child.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang");
+          const datatype = child.getAttributeNS(rdfIri, "datatype");
+          const value = child.textContent || "";
+          quads.push(q(subject, predicate, lang ? l(value, lang) : datatype ? l(value, n(absolute(datatype))) : l(value)));
+        }
+      }
+      return subject;
+    };
+    const parseProperties = (element, subject) => {
+      for (const child of Array.from(element.children || [])) {
+        const predicate = n(elementIri(child));
+        const resource = child.getAttributeNS(rdfIri, "resource");
+        if (resource) quads.push(q(subject, predicate, n(absolute(resource))));
+        else if (child.children.length) quads.push(q(subject, predicate, parseNode(child.children[0])));
+        else quads.push(q(subject, predicate, l(child.textContent || "")));
+      }
+    };
+    for (const child of Array.from(root.children || [])) {
+      if (child.localName !== "Description" || child.getAttributeNS(rdfIri, "about")) parseNode(child);
+      else parseNode(child);
+    }
+    return { ok: true, quads, prefixes };
+  } catch (error) {
+    return { ok: false, error: error.message || String(error) };
+  }
+}
+
+function parseOntologyDocument(text, baseIRI = "") {
+  return isRdfXml(text) ? parseRdfXml(text, baseIRI) : parseTurtle(text, baseIRI);
+}
+
+function sortedPrefixes(prefixes = {}) {
+  return Object.fromEntries(Object.entries(prefixes).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+async function serializeTurtle(quads, prefixes = {}, baseIRI = "") {
+  if (!n3Status().ok) throw new Error(n3Status().why);
+  const unique = new Map();
+  quads.forEach((quad) => unique.set(quadKey(quad), quad));
+  const sorted = [...unique.values()].sort((a, b) => quadKey(a).localeCompare(quadKey(b)));
+  const writer = new N3.Writer({ prefixes: sortedPrefixes(prefixes), baseIRI: baseIRI || undefined });
+  sorted.forEach((quad) => writer.addQuad(quad));
+  return new Promise((resolve, reject) => writer.end((error, text) => error ? reject(error) : resolve(text)));
+}
+
+function normalizeWorkspaceId(text) {
+  return String(text || "").trim();
+}
+
+function localName(iri) {
+  const value = String(iri || "");
+  const pos = Math.max(value.lastIndexOf("#"), value.lastIndexOf("/"), value.lastIndexOf(":"));
+  return value.slice(pos + 1) || value;
+}
+
+function curie(iri) {
+  const mappings = [...Object.entries(state.project?.prefixes || {})]
+    .sort((a, b) => b[1].length - a[1].length);
+  const match = mappings.find(([, base]) => String(iri).startsWith(base));
+  return match ? `${match[0]}:${String(iri).slice(match[1].length)}` : String(iri);
+}
+
+function termLabel(term, fallback = true) {
+  if (!term) return "";
+  if (term.termType === "Literal") return term.value;
+  const entity = state.indexes.entities.get(term.value);
+  const labels = entity?.labels || state.indexes.labels.get(term.value) || [];
+  return labels[0]?.value || (fallback ? localName(term.value) : "");
+}
+
+function preferredLabel(iri) {
+  return termLabel(N3.DataFactory.namedNode(iri));
+}
+
+function makeBlank() {
+  return N3.DataFactory.blankNode(`b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`);
+}
+
+function moduleById(id) {
+  return state.project?.modules.find((module) => module.id === id) || state.project?.modules[0] || null;
+}
+
+function activeModule() {
+  return moduleById(state.project?.activeModule);
+}
+
+function objectOptions(allowedModes = null) {
+  const entities = [...state.indexes.entities.values()];
+  const rows = allowedModes
+    ? entities.filter((entity) => allowedModes.includes(entityKind(entity)))
+    : entities;
+  return rows
+    .sort((a, b) => preferredLabel(a.iri).localeCompare(preferredLabel(b.iri)))
+    .map((entity) => `<option value="${esc(entity.iri)}">${esc(preferredLabel(entity.iri))} — ${esc(curie(entity.iri))}</option>`)
+    .join("");
+}
+
+function entityKind(entity) {
+  const types = entity?.types || [];
+  if (types.includes(OWL + "Class")) return "class";
+  if (types.includes(OWL + "ObjectProperty")) return "objectProperty";
+  if (types.includes(OWL + "DatatypeProperty")) return "datatypeProperty";
+  if (types.includes(OWL + "AnnotationProperty")) return "annotationProperty";
+  if (types.includes(OWL + "NamedIndividual")) return "individual";
+  return "unknown";
+}
+
+function kindLetter(kind) {
+  return {
+    class: "C", objectProperty: "OP", datatypeProperty: "DP",
+    annotationProperty: "AP", individual: "I", unknown: "?",
+  }[kind] || "?";
+}
+
+/* ── Workspace factory and parser pipeline ─────────────────────────────────── */
+
+function createWorkspace({ title = "Untitled ontology", description = "", baseIRI = "https://example.org/ontology/" } = {}) {
+  const id = uid();
+  const moduleId = uid();
+  const mainIri = baseIRI.endsWith("/") ? baseIRI : `${baseIRI}/`;
+  const prefixes = { ...DEFAULT_PREFIXES, ex: mainIri };
+  const text = `@prefix ex: <${mainIri}> .\n@prefix owl: <${OWL}> .\n@prefix rdf: <${RDF}> .\n@prefix rdfs: <${RDFS}> .\n@prefix xsd: <${XSD}> .\n\n` +
+    `<${mainIri}ontology> a owl:Ontology ;\n  rdfs:label "${title.replace(/"/g, '\\"')}" ;\n  rdfs:comment "${description.replace(/"/g, '\\"')}" .\n\n` +
+    `ex:TERM_000001 a owl:Class ;\n  rdfs:label "Example class"@en .\n`;
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    id,
+    title,
+    description,
+    baseIRI: mainIri,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    activeModule: moduleId,
+    modules: [{ id: moduleId, name: "main", text, prefixes, editable: true }],
+    imports: [],
+    prefixes,
+    allocation: { next: 2, padding: 6, pattern: "TERM_{n}", patternExample: "TERM_000001", reserved: {} },
+    views: {},
+    waivers: [],
+    preferences: { graphLimit: 24, autoCheck: true, highContrast: false },
+  };
+}
+
+function serializableProject() {
+  return deepClone(state.project);
+}
+
+function snapshotProject() {
+  return JSON.stringify(serializableProject());
+}
+
+function setDirty() {
+  state.dirty = true;
+  state.project.updatedAt = new Date().toISOString();
+  byId("save-state").textContent = "Unsaved · autosaving…";
+  clearTimeout(state.saveTimer);
+  state.saveTimer = setTimeout(() => persistProject().catch(reportError), 350);
+}
+
+function applyMutation(label, mutate) {
+  const before = snapshotProject();
+  try {
+    mutate();
+  } catch (error) {
+    state.project = JSON.parse(before);
+    loadAllStores();
+    throw error;
+  }
+  state.undo.push({ label, before });
+  if (state.undo.length > 60) state.undo.shift();
+  state.redo = [];
+  state.qc = null;
+  rebuildIndexes();
+  setDirty();
+  render();
+}
+
+function undo() {
+  const item = state.undo.pop();
+  if (!item) return;
+  state.redo.push({ label: item.label, before: snapshotProject() });
+  state.project = JSON.parse(item.before);
+  loadAllStores();
+  state.selected = state.selected && state.indexes.entities.has(state.selected) ? state.selected : null;
+  state.qc = null;
+  setDirty();
+  render();
+  showToast(`Undid ${item.label}.`);
+}
+
+function redo() {
+  const item = state.redo.pop();
+  if (!item) return;
+  state.undo.push({ label: item.label, before: snapshotProject() });
+  state.project = JSON.parse(item.before);
+  loadAllStores();
+  state.qc = null;
+  setDirty();
+  render();
+  showToast(`Redid ${item.label}.`);
+}
+
+function parseRecord(record) {
+  const parsed = parseOntologyDocument(record.text, state.project.baseIRI);
+  if (!parsed.ok) throw new Error(`${record.name}: ${parsed.error}`);
+  record.prefixes = { ...state.project.prefixes, ...parsed.prefixes };
+  const store = new N3.Store(parsed.quads);
+  return { record, store, quads: parsed.quads };
+}
+
+function loadAllStores() {
+  state.stores = new Map();
+  for (const record of [...state.project.modules, ...state.project.imports]) {
+    parseRecord(record);
+    const parsed = parseOntologyDocument(record.text, state.project.baseIRI);
+    state.stores.set(record.id, new N3.Store(parsed.quads));
+  }
+  rebuildIndexes();
+}
+
+function rebuildIndexes() {
+  const indexes = emptyIndexes();
+  const aggregate = new Map();
+  for (const source of [...(state.project?.modules || []), ...(state.project?.imports || [])]) {
+    const parsed = parseOntologyDocument(source.text, state.project?.baseIRI || "");
+    if (!parsed.ok) continue;
+    state.stores.set(source.id, new N3.Store(parsed.quads));
+    for (const quad of parsed.quads) {
+      aggregate.set(quadKey(quad), { quad, source });
+      addMap(indexes.outgoing, quad.subject.value, { ...quadToJSON(quad), sourceId: source.id });
+      addMap(indexes.incoming, quad.object.value, { ...quadToJSON(quad), sourceId: source.id });
+    }
+  }
+  state.aggregate = aggregate;
+
+  for (const [key, item] of aggregate) {
+    const { quad, source } = item;
+    const subject = quad.subject;
+    if (subject.termType !== "NamedNode") continue;
+    const entity = ensureEntity(indexes, subject.value);
+    entity.quads.push({ key, quad, source });
+    entity.sources.add(source.id);
+    if (!source.editable) entity.imported = true;
+    if (quad.predicate.value === RDF_TYPE && quad.object.termType === "NamedNode") entity.types.add(quad.object.value);
+    if (quad.predicate.value === RDFS_LABEL && quad.object.termType === "Literal") {
+      entity.labels.push(termToJSON(quad.object));
+      indexes.labels.set(subject.value, entity.labels);
+    }
+  }
+  for (const [iri, entity] of indexes.entities) {
+    if (!entity.labels.length) entity.label = localName(iri);
+    else {
+      const preferred = entity.labels.find((value) => !value.language || value.language === "en");
+      entity.label = (preferred || entity.labels[0]).value;
+    }
+    entity.types = [...entity.types];
+    indexes.localNames.set(localName(iri), entity);
+    indexes.sources.set(iri, [...entity.sources]);
+    if (TYPE_KIND.has(entity.types[0]) || entity.types.some((type) => ENTITY_TYPES.TBox.concat(ENTITY_TYPES.ABox, ENTITY_TYPES.RBox).includes(type))) {
+      continue;
+    }
+  }
+  state.indexes = indexes;
+  updateSourceFilter();
+}
+
+function addMap(map, key, value) {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(value);
+}
+
+function ensureEntity(indexes, iri) {
+  if (!indexes.entities.has(iri)) {
+    indexes.entities.set(iri, {
+      iri, label: localName(iri), labels: [], types: new Set(), quads: [],
+      sources: new Set(), imported: false,
+    });
+  }
+  return indexes.entities.get(iri);
+}
+
+function updateSourceFilter() {
+  const select = byId("source-filter");
+  if (select) select.value = state.sourceFilter;
+}
+
+function blankNodePolicy(quads) {
+  const structuralPredicates = new Set([
+    RDF + "first", RDF + "rest", RDF_TYPE,
+    OWL + "onProperty", OWL + "someValuesFrom", OWL + "allValuesFrom",
+    OWL + "hasValue", OWL + "onClass", OWL + "onDataRange",
+    OWL + "minCardinality", OWL + "maxCardinality", OWL + "cardinality",
+    OWL + "minQualifiedCardinality", OWL + "maxQualifiedCardinality",
+    OWL + "qualifiedCardinality", OWL + "intersectionOf", OWL + "unionOf",
+    OWL + "complementOf", OWL + "propertyChainAxiom", OWL + "members",
+  ]);
+  const bySubject = new Map();
+  const byObject = new Map();
+  const blankSubjects = new Set();
+  for (const quad of quads) {
+    if (quad.subject.termType === "BlankNode") {
+      blankSubjects.add(quad.subject.value);
+      addMap(bySubject, quad.subject.value, quad);
+    }
+    if (quad.object.termType === "BlankNode") addMap(byObject, quad.object.value, quad);
+  }
+  const unsupported = [];
+  for (const id of blankSubjects) {
+    const rows = bySubject.get(id) || [];
+    const types = rows.filter((quad) => quad.predicate.value === RDF_TYPE).map((quad) => quad.object.value);
+    const predicates = rows.map((quad) => quad.predicate.value);
+    const recognizedList = predicates.includes(RDF + "first") && predicates.includes(RDF + "rest");
+    const recognizedRestriction = types.includes(OWL + "Restriction")
+      && predicates.includes(OWL + "onProperty")
+      && predicates.some((predicate) => predicate !== RDF_TYPE && predicate !== OWL + "onProperty");
+    const recognizedExpression = predicates.some((predicate) => [
+      OWL + "intersectionOf", OWL + "unionOf", OWL + "complementOf",
+      OWL + "propertyChainAxiom", OWL + "AllDifferent", OWL + "members",
+    ].includes(predicate));
+    const allStructural = predicates.every((predicate) => structuralPredicates.has(predicate));
+    if (!recognizedList && !recognizedRestriction && !recognizedExpression && !allStructural) {
+      unsupported.push({
+        id, rows, incoming: byObject.get(id) || [],
+        reason: types.includes(OWL + "NamedIndividual") ? "Anonymous ABox individual" : "Unsupported blank-node graph pattern",
+      });
+    }
+  }
+  return { ok: unsupported.length === 0, unsupported, blankCount: blankSubjects.size };
+}
+
+/* ── IndexedDB and recovery ───────────────────────────────────────────────── */
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("app")) db.createObjectStore("app");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function idbGet(key) {
+  return new Promise((resolve, reject) => {
+    const request = state.db.transaction("app", "readonly").objectStore("app").get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function idbSet(key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = state.db.transaction("app", "readwrite");
+    tx.objectStore("app").put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function persistProject() {
+  if (!state.project || !state.db) return;
+  await idbSet("workspace", serializableProject());
+  await idbSet("recovery", { project: serializableProject(), savedAt: new Date().toISOString() });
+  await idbSet("search-index", [...state.indexes.entities.values()].map((entity) => ({
+    iri: entity.iri,
+    label: entity.label,
+    labels: entity.labels,
+    types: entity.types,
+    sources: [...entity.sources],
+    imported: entity.imported,
+  })));
+  await idbSet("recent", [state.project.id, ...((await idbGet("recent")) || []).filter((id) => id !== state.project.id)].slice(0, 8));
+  state.dirty = false;
+  byId("save-state").textContent = "Saved locally";
+}
+
+async function restoreProject() {
+  const stored = await idbGet("workspace");
+  if (stored && stored.schemaVersion === SCHEMA_VERSION) {
+    state.project = stored;
+    return true;
+  }
+  return false;
+}
+
+/* ── Worker pipeline ─────────────────────────────────────────────────────── */
+
+function initWorker() {
+  if (typeof Worker === "undefined") return;
+  try {
+    state.worker = new Worker("src/worker.js");
+  } catch (error) {
+    console.warn("Web Worker unavailable", error);
+  }
+}
+
+function workerTask(type, payload) {
+  if (!state.worker) {
+    if (type === "parse") return Promise.resolve(parseTurtle(payload.text, payload.baseIRI));
+    return Promise.resolve({ ok: false, error: "Worker unavailable" });
+  }
+  return new Promise((resolve, reject) => {
+    const id = uid();
+    const onMessage = (event) => {
+      if (event.data.id !== id) return;
+      state.worker.removeEventListener("message", onMessage);
+      resolve(event.data.result);
+    };
+    const onError = (error) => {
+      state.worker.removeEventListener("message", onMessage);
+      state.worker.removeEventListener("error", onError);
+      if (type === "parse") {
+        state.worker = null;
+        console.warn("Worker failed; parsing in the UI thread.", error);
+        resolve(parseTurtle(payload.text, payload.baseIRI));
+      } else reject(error);
+    };
+    state.worker.addEventListener("message", onMessage);
+    state.worker.addEventListener("error", onError, { once: true });
+    state.worker.postMessage({ id, type, payload });
+  });
+}
+
+/* ── Search and selection ────────────────────────────────────────────────── */
+
+function visibleEntities() {
+  const modeTypes = ENTITY_TYPES[state.mode] || [];
+  const query = state.search.trim().toLowerCase();
+  return [...state.indexes.entities.values()]
+    .filter((entity) => entity.types.some((type) => modeTypes.includes(type)))
+    .filter((entity) => state.sourceFilter === "all"
+      || state.sourceFilter === "local" && !entity.imported
+      || state.sourceFilter === "import" && entity.imported)
+    .filter((entity) => !query
+      || entity.label.toLowerCase().includes(query)
+      || entity.labels.some((label) => String(label.value).toLowerCase().includes(query))
+      || curie(entity.iri).toLowerCase().includes(query)
+      || entity.iri.toLowerCase().includes(query)
+      || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
+        .concat(outgoingValues(entity.iri, IAO_DEF))
+        .some((term) => termLabel(term).toLowerCase().includes(query)))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function selectEntity(iri) {
+  if (!state.indexes.entities.has(iri)) {
+    showToast("The entity is not present in the loaded workspace.", "error");
+    return;
+  }
+  state.selected = iri;
+  state.graphExpanded = false;
+  localStorage.setItem("ontology-studio:last-selection", iri);
+  render();
+}
+
+function directQuads(iri) {
+  const out = [...(state.indexes.outgoing.get(iri) || [])];
+  const incoming = [...(state.indexes.incoming.get(iri) || [])];
+  return { out, incoming };
+}
+
+function outgoingValues(iri, predicate) {
+  return (state.indexes.outgoing.get(iri) || [])
+    .filter((row) => row.predicate.value === predicate)
+    .map((row) => termFromJSON(row.object));
+}
+
+function incomingValues(iri, predicate) {
+  return (state.indexes.incoming.get(iri) || [])
+    .filter((row) => row.predicate.value === predicate)
+    .map((row) => termFromJSON(row.subject));
+}
+
+function relationRowsFor(iri) {
+  const rows = [];
+  const add = (relation, subject, predicate, object, direction = "out", sourceId = "") => {
+    if (subject?.termType === "BlankNode" || object?.termType === "BlankNode") return;
+    rows.push({ relation, subject, predicate, object, direction, sourceId });
+  };
+  for (const raw of state.indexes.outgoing.get(iri) || []) {
+    const quad = quadFromJSON(raw);
+    add(predicateName(quad.predicate.value), quad.subject, quad.predicate, quad.object, "out", raw.sourceId);
+  }
+  for (const raw of state.indexes.incoming.get(iri) || []) {
+    const quad = quadFromJSON(raw);
+    if (quad.subject.value === iri) continue;
+    add(predicateName(quad.predicate.value), quad.subject, quad.predicate, quad.object, "in", raw.sourceId);
+  }
+  return rows.sort((a, b) => a.relation.localeCompare(b.relation));
+}
+
+function predicateName(predicate) {
+  return ({
+    [RDF_TYPE]: "type",
+    [RDFS_SUBCLASS]: "subClassOf",
+    [RDFS_SUBPROP]: "subPropertyOf",
+    [RDFS_LABEL]: "label",
+    [RDFS_COMMENT]: "comment",
+    [RDFS_DOMAIN]: "domain",
+    [RDFS_RANGE]: "range",
+    [OWL + "equivalentClass"]: "equivalentClass",
+    [OWL + "disjointWith"]: "disjointWith",
+    [OWL + "inverseOf"]: "inverseOf",
+    [OWL + "equivalentProperty"]: "equivalentProperty",
+    [OWL + "sameAs"]: "sameAs",
+    [OWL + "differentFrom"]: "differentFrom",
+    [OWL + "propertyChainAxiom"]: "propertyChainAxiom",
+  })[predicate] || curie(predicate);
+}
+
+function semanticRelations(iri) {
+  const rows = relationRowsFor(iri).filter((row) => {
+    if ([RDFS_LABEL, RDFS_COMMENT, IAO_DEF, SKOS_DEF, RDF_TYPE].includes(row.predicate.value)) return false;
+    return row.subject.termType === "NamedNode" || row.object.termType === "NamedNode";
+  });
+  for (const raw of state.indexes.outgoing.get(iri) || []) {
+    const quad = quadFromJSON(raw);
+    if ([RDFS_SUBCLASS, OWL + "equivalentClass"].includes(quad.predicate.value) && quad.object.termType === "BlankNode") {
+      const description = describeBlankExpression(quad.object.value);
+      if (description) rows.push({
+        relation: quad.predicate.value === RDFS_SUBCLASS ? "restriction" : "equivalent expression",
+        subject: quad.subject,
+        predicate: quad.predicate,
+        object: { termType: "Literal", value: description, toString: () => description },
+        direction: "out",
+      });
+    }
+  }
+  return rows;
+}
+
+function describeBlankExpression(blankId) {
+  const rows = state.indexes.outgoing.get(blankId) || [];
+  const values = Object.fromEntries(rows.map((row) => [row.predicate.value, termFromJSON(row.object)]));
+  const types = rows.filter((row) => row.predicate.value === RDF_TYPE).map((row) => row.object.value);
+  if (types.includes(OWL + "Restriction")) {
+    const property = termLabel(values[OWL + "onProperty"]);
+    const quantifier = [
+      [OWL + "someValuesFrom", "some"],
+      [OWL + "allValuesFrom", "only"],
+      [OWL + "hasValue", "value"],
+      [OWL + "minQualifiedCardinality", "min"],
+      [OWL + "maxQualifiedCardinality", "max"],
+      [OWL + "qualifiedCardinality", "exactly"],
+      [OWL + "minCardinality", "min"],
+      [OWL + "maxCardinality", "max"],
+      [OWL + "cardinality", "exactly"],
+    ].find(([predicate]) => values[predicate]);
+    if (!quantifier) return "";
+    const filler = values[quantifier[0]];
+    const suffix = filler.termType === "Literal" ? filler.value : termLabel(filler);
+    return `${property} ${quantifier[1]} ${suffix}`;
+  }
+  if (values[OWL + "intersectionOf"]) return `intersection(${renderRdfList(values[OWL + "intersectionOf"].value).join(", ")})`;
+  if (values[OWL + "unionOf"]) return `union(${renderRdfList(values[OWL + "unionOf"].value).join(", ")})`;
+  if (values[OWL + "complementOf"]) return `not ${termLabel(values[OWL + "complementOf"])}`;
+  return "";
+}
+
+function renderRdfList(head) {
+  const result = [];
+  let cursor = head;
+  const seen = new Set();
+  while (cursor && cursor !== RDF + "nil" && !seen.has(cursor)) {
+    seen.add(cursor);
+    const rows = state.indexes.outgoing.get(cursor) || [];
+    const first = rows.find((row) => row.predicate.value === RDF + "first");
+    const rest = rows.find((row) => row.predicate.value === RDF + "rest");
+    if (!first) break;
+    result.push(termLabel(termFromJSON(first.object)));
+    cursor = rest?.object.value;
+  }
+  return result;
+}
+
+/* ── RDF mutation ─────────────────────────────────────────────────────────── */
+
+async function replaceModuleText(module, text) {
+  const parsed = parseTurtle(text, state.project.baseIRI);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const policy = blankNodePolicy(parsed.quads);
+  if (!policy.ok) throw new Error(policy.unsupported[0].reason);
+  module.text = text;
+  module.prefixes = { ...state.project.prefixes, ...parsed.prefixes };
+}
+
+function getLocalQuads(module = activeModule()) {
+  const parsed = parseTurtle(module.text, state.project.baseIRI);
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.quads;
+}
+
+async function commitQuads(module, quads, label) {
+  const text = await serializeTurtle(quads, module.prefixes, state.project.baseIRI);
+  applyMutation(label, () => {
+    module.text = text;
+    module.prefixes = { ...state.project.prefixes, ...module.prefixes };
+  });
+}
+
+function addQuadRows(quads, rows) {
+  const { namedNode, literal, quad, blankNode } = N3.DataFactory;
+  const q = (subject, predicate, object) => quad(
+    typeof subject === "string" && subject.startsWith("_:") ? blankNode(subject.slice(2)) : namedNode(subject),
+    namedNode(predicate),
+    object.termType ? object : namedNode(object)
+  );
+  for (const [subject, predicate, object] of rows) {
+    quads.push(q(subject, predicate, object));
+  }
+}
+
+function removeMatchingQuads(quads, subject, predicate) {
+  return quads.filter((quad) => !(quad.subject.value === subject && (!predicate || quad.predicate.value === predicate)));
+}
+
+function nextIri() {
+  const allocation = state.project.allocation;
+  while (true) {
+    const value = String(allocation.next).padStart(allocation.padding, "0");
+    allocation.next += 1;
+    const local = allocation.pattern.replace("{n}", value);
+    const iri = state.project.baseIRI + local;
+    if (!state.indexes.entities.has(iri)) {
+      allocation.reserved[iri] = new Date().toISOString();
+      return iri;
+    }
+  }
+}
+
+async function addEntity({ kind, label, iri, definition = "" }) {
+  if (!label.trim()) throw new Error("A human-readable label is required.");
+  const type = ({
+    class: OWL + "Class",
+    individual: OWL + "NamedIndividual",
+    objectProperty: OWL + "ObjectProperty",
+    datatypeProperty: OWL + "DatatypeProperty",
+    annotationProperty: OWL + "AnnotationProperty",
+  })[kind];
+  const value = iri || nextIri();
+  if (!/^https?:\/\//.test(value)) throw new Error("Entity IRI must be absolute HTTP(S).");
+  if (state.indexes.entities.has(value)) throw new Error("That IRI already exists in the workspace.");
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(value), N3.DataFactory.namedNode(RDF_TYPE), N3.DataFactory.namedNode(type)
+  ));
+  quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(value), N3.DataFactory.namedNode(RDFS_LABEL), N3.DataFactory.literal(label, "en")
+  ));
+  if (definition) {
+    quads.push(N3.DataFactory.quad(
+      N3.DataFactory.namedNode(value), N3.DataFactory.namedNode(IAO_DEF), N3.DataFactory.literal(definition, "en")
+    ));
+  }
+  await commitQuads(module, quads, `add ${label}`);
+  selectEntity(value);
+}
+
+async function addNamedRelation(subject, predicate, object, label) {
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  const quad = N3.DataFactory.quad(
+    N3.DataFactory.namedNode(subject),
+    N3.DataFactory.namedNode(predicate),
+    N3.DataFactory.namedNode(object)
+  );
+  if (quads.some((item) => quadKey(item) === quadKey(quad))) {
+    showToast("That asserted relationship already exists.");
+    return;
+  }
+  quads.push(quad);
+  await commitQuads(module, quads, label);
+}
+
+async function removeRelation(subject, predicate, object) {
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  const filtered = quads.filter((quad) => !(
+    quad.subject.value === subject
+    && quad.predicate.value === predicate
+    && (!object || quad.object.value === object)
+  ));
+  await commitQuads(module, filtered, `remove ${predicateName(predicate)}`);
+}
+
+async function addRestriction(subject, property, operator, filler, cardinality = null) {
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  const restriction = makeBlank();
+  const fill = filler && /^https?:/.test(filler)
+    ? N3.DataFactory.namedNode(filler)
+    : N3.DataFactory.literal(filler || "");
+  const { namedNode: n, literal: l, quad: q } = N3.DataFactory;
+  const rows = [
+    q(restriction, n(RDF_TYPE), n(OWL + "Restriction")),
+    q(restriction, n(OWL + "onProperty"), n(property)),
+  ];
+  const predicate = ({
+    some: OWL + "someValuesFrom",
+    only: OWL + "allValuesFrom",
+    value: OWL + "hasValue",
+    min: OWL + "minQualifiedCardinality",
+    max: OWL + "maxQualifiedCardinality",
+    exactly: OWL + "qualifiedCardinality",
+  })[operator];
+  if (!predicate) throw new Error("Unsupported restriction operator.");
+  rows.push(q(restriction, n(predicate), ["min", "max", "exactly"].includes(operator) ? l(String(cardinality), n(XSD + "nonNegativeInteger")) : fill));
+  if (["min", "max", "exactly"].includes(operator)) rows.push(q(restriction, n(OWL + "onClass"), fill));
+  quads.push(...rows);
+  quads.push(q(n(subject), n(RDFS_SUBCLASS), restriction));
+  await commitQuads(module, quads, `add ${operator} restriction`);
+}
+
+async function addPropertyChain(superProperty, propertyIris) {
+  if (propertyIris.length < 2) throw new Error("A property chain requires at least two properties.");
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  const { namedNode: n, quad: q } = N3.DataFactory;
+  let head = n(RDF + "nil");
+  for (let index = propertyIris.length - 1; index >= 0; index -= 1) {
+    const node = makeBlank();
+    quads.push(q(node, n(RDF + "first"), n(propertyIris[index])));
+    quads.push(q(node, n(RDF + "rest"), head));
+    head = node;
+  }
+  quads.push(q(n(superProperty), n(OWL + "propertyChainAxiom"), head));
+  await commitQuads(module, quads, "add property chain");
+}
+
+async function setPropertyCharacteristic(property, characteristic, enabled) {
+  const module = activeModule();
+  let quads = getLocalQuads(module);
+  quads = quads.filter((quad) => !(quad.subject.value === property
+    && quad.predicate.value === RDF_TYPE
+    && quad.object.value === characteristic));
+  if (enabled) quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(property), N3.DataFactory.namedNode(RDF_TYPE), N3.DataFactory.namedNode(characteristic)
+  ));
+  await commitQuads(module, quads, `${enabled ? "add" : "remove"} ${localName(characteristic)}`);
+}
+
+async function setEntityAnnotation(subject, predicate, value, language = "en") {
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  if (predicate === RDFS_LABEL) {
+    for (let index = quads.length - 1; index >= 0; index -= 1) {
+      if (quads[index].subject.value === subject && quads[index].predicate.value === RDFS_LABEL) quads.splice(index, 1);
+    }
+  }
+  quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(subject),
+    N3.DataFactory.namedNode(predicate),
+    N3.DataFactory.literal(value, language || undefined)
+  ));
+  await commitQuads(module, quads, `edit ${predicateName(predicate)}`);
+}
+
+async function setDatatypeFact(subject, property, value, datatype) {
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(subject),
+    N3.DataFactory.namedNode(property),
+    datatype && datatype !== XSD + "string"
+      ? N3.DataFactory.literal(value, N3.DataFactory.namedNode(datatype))
+      : N3.DataFactory.literal(value)
+  ));
+  await commitQuads(module, quads, "add datatype fact");
+}
+
+async function deprecateEntity(subject, replacement = "") {
+  const module = activeModule();
+  let quads = getLocalQuads(module);
+  const deprecated = N3.DataFactory.literal(true);
+  const exists = quads.some((quad) => quad.subject.value === subject && quad.predicate.value === OWL + "deprecated");
+  if (!exists) quads.push(N3.DataFactory.quad(N3.DataFactory.namedNode(subject), N3.DataFactory.namedNode(OWL + "deprecated"), deprecated));
+  if (replacement) quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(subject),
+    N3.DataFactory.namedNode(IAO_DEF.replace("0000115", "0100001")),
+    N3.DataFactory.namedNode(replacement)
+  ));
+  await commitQuads(module, quads, "deprecate entity");
+}
+
+async function rewriteEntityIri(oldIri, newIri) {
+  if (!/^https?:\/\//.test(newIri)) throw new Error("Replacement IRI must be absolute HTTP(S).");
+  if (state.indexes.entities.has(newIri)) throw new Error("The replacement IRI already exists.");
+  const serializations = [];
+  for (const module of state.project.modules) {
+    const parsed = parseTurtle(module.text, state.project.baseIRI);
+    let changed = false;
+    const quads = parsed.quads.map((quad) => {
+      const replace = (term) => {
+        if (term.termType !== "NamedNode" || term.value !== oldIri) return term;
+        changed = true;
+        return N3.DataFactory.namedNode(newIri);
+      };
+      return N3.DataFactory.quad(
+        replace(quad.subject), replace(quad.predicate), replace(quad.object), quad.graph
+      );
+    });
+    if (changed) serializations.push({ module, text: await serializeTurtle(quads, module.prefixes, state.project.baseIRI) });
+  }
+  if (!serializations.length) throw new Error("No local references to that IRI were found.");
+  applyMutation("rewrite IRI and references", () => {
+    for (const item of serializations) item.module.text = item.text;
+  });
+}
+
+/* ── Manchester expression parser ───────────────────────────────────────── */
+
+function tokenizeManchester(input) {
+  const tokens = [];
+  const re = /\s*(?:(>=|<=|=|\d+)|\b(and|or|not|some|only|value|min|max|exactly)\b|([A-Za-z_][\w.-]*:[\w.-]+|[A-Za-z_][\w.-]*|<[^>]+>))/giy;
+  let position = 0;
+  while (position < input.length) {
+    re.lastIndex = position;
+    const match = re.exec(input);
+    if (!match) throw new Error(`Could not parse Manchester expression near: ${input.slice(position)}`);
+    tokens.push(match[1] || match[2] || match[3]);
+    position = re.lastIndex;
+  }
+  return tokens;
+}
+
+function resolveTerm(token) {
+  if (token.startsWith("<") && token.endsWith(">")) return token.slice(1, -1);
+  if (token.includes(":")) {
+    const [prefix, rest] = token.split(":", 2);
+    const base = state.project.prefixes[prefix];
+    if (!base) throw new Error(`Unknown prefix ${prefix}:`);
+    return base + rest;
+  }
+  const byLabel = [...state.indexes.entities.values()].find((entity) =>
+    entity.label.localeCompare(token, undefined, { sensitivity: "base" }) === 0
+  );
+  if (byLabel) return byLabel.iri;
+  throw new Error(`Unknown class or property: ${token}`);
+}
+
+function parseManchester(input) {
+  const tokens = tokenizeManchester(input.trim());
+  let index = 0;
+  function parsePrimary() {
+    const token = tokens[index++];
+    if (!token) throw new Error("Expression ended unexpectedly.");
+    if (token === "not") return { op: "not", child: parsePrimary() };
+    if (token === "(") throw new Error("Parenthesized expressions are not supported in this MVP parser.");
+    const iri = resolveTerm(token);
+    const operator = tokens[index];
+    if (["some", "only", "value", "min", "max", "exactly"].includes(operator)) {
+      index += 1;
+      let cardinality = null;
+      if (["min", "max", "exactly"].includes(operator)) cardinality = Number(tokens[index++]);
+      return { op: operator, property: iri, filler: resolveTerm(tokens[index++]), cardinality };
+    }
+    return { op: "term", iri };
+  }
+  function parseAnd() {
+    let left = parsePrimary();
+    while (tokens[index] === "and") {
+      index += 1;
+      left = { op: "and", left, right: parsePrimary() };
+    }
+    return left;
+  }
+  function parseOr() {
+    let left = parseAnd();
+    while (tokens[index] === "or") {
+      index += 1;
+      left = { op: "or", left, right: parseAnd() };
+    }
+    return left;
+  }
+  const value = parseOr();
+  if (index !== tokens.length) throw new Error(`Unexpected token ${tokens[index]}.`);
+  return value;
+}
+
+function flattenExpression(node, op) {
+  if (!node || node.op !== op) return [node];
+  return [...flattenExpression(node.left, op), ...flattenExpression(node.right, op)];
+}
+
+function expressionToQuads(node, quads, cache = new Map()) {
+  const key = JSON.stringify(node);
+  if (cache.has(key)) return cache.get(key);
+  const { namedNode: n, blankNode, literal: l, quad: q } = N3.DataFactory;
+  if (node.op === "term") return n(node.iri);
+  if (["and", "or"].includes(node.op)) {
+    const value = makeBlank();
+    const members = flattenExpression(node, node.op).map((item) => expressionToQuads(item, quads, cache));
+    const head = writeRdfList(members, quads);
+    quads.push(q(value, n(RDF_TYPE), n(OWL + "Class")));
+    quads.push(q(value, n(node.op === "and" ? OWL + "intersectionOf" : OWL + "unionOf"), head));
+    cache.set(key, value);
+    return value;
+  }
+  if (node.op === "not") {
+    const value = makeBlank();
+    quads.push(q(value, n(RDF_TYPE), n(OWL + "Class")));
+    quads.push(q(value, n(OWL + "complementOf"), expressionToQuads(node.child, quads, cache)));
+    cache.set(key, value);
+    return value;
+  }
+  const restriction = makeBlank();
+  quads.push(q(restriction, n(RDF_TYPE), n(OWL + "Restriction")));
+  quads.push(q(restriction, n(OWL + "onProperty"), n(node.property)));
+  const map = {
+    some: OWL + "someValuesFrom",
+    only: OWL + "allValuesFrom",
+    value: OWL + "hasValue",
+    min: OWL + "minQualifiedCardinality",
+    max: OWL + "maxQualifiedCardinality",
+    exactly: OWL + "qualifiedCardinality",
+  };
+  if (["min", "max", "exactly"].includes(node.op)) {
+    quads.push(q(restriction, n(map[node.op]), l(String(node.cardinality), n(XSD + "nonNegativeInteger"))));
+    quads.push(q(restriction, n(OWL + "onClass"), n(node.filler)));
+  } else {
+    quads.push(q(restriction, n(map[node.op]), n(node.filler)));
+  }
+  cache.set(key, restriction);
+  return restriction;
+}
+
+function writeRdfList(items, quads) {
+  const { namedNode: n, quad: q } = N3.DataFactory;
+  let head = n(RDF + "nil");
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const node = makeBlank();
+    quads.push(q(node, n(RDF + "first"), items[index]));
+    quads.push(q(node, n(RDF + "rest"), head));
+    head = node;
+  }
+  return head;
+}
+
+async function addEquivalentExpression(subject, expression) {
+  const node = parseManchester(expression);
+  const module = activeModule();
+  const quads = getLocalQuads(module);
+  const object = expressionToQuads(node, quads);
+  quads.push(N3.DataFactory.quad(
+    N3.DataFactory.namedNode(subject),
+    N3.DataFactory.namedNode(OWL + "equivalentClass"),
+    object
+  ));
+  await commitQuads(module, quads, "add equivalent class expression");
+}
+
+/* ── Quality checks ──────────────────────────────────────────────────────── */
+
+function finding(ruleId, severity, message, explanation, repair, iri = "", subject = "", sourceId = "") {
+  return { id: `${ruleId}:${iri}:${subject}`, ruleId, severity, message, explanation, repair, iri, subject, sourceId };
+}
+
+function runQualityChecks() {
+  const start = performance.now();
+  const findings = [];
+  const moduleRecords = [...state.project.modules, ...state.project.imports];
+  const localQuads = [];
+  const allQuads = [];
+  const known = new Map();
+  const labels = new Map();
+  const declarations = new Map();
+  const localDeclarations = new Map();
+  const importedDeclarations = new Set();
+  const ontologyIris = new Set();
+  let blankCount = 0;
+  for (const record of moduleRecords) {
+    const parsed = parseOntologyDocument(record.text, state.project.baseIRI);
+    if (!parsed.ok) {
+      findings.push(finding("syntax-parse", "error", `Cannot parse ${record.name}`, parsed.error, "Repair the Turtle syntax.", "", "", record.id));
+      continue;
+    }
+    allQuads.push(...parsed.quads);
+    if (record.editable) localQuads.push(...parsed.quads);
+    const policy = blankNodePolicy(parsed.quads);
+    blankCount += policy.blankCount;
+    for (const item of policy.unsupported) {
+      findings.push(finding("blank-node-policy", "error", item.reason, "The authoring UI never exposes or edits this blank-node pattern.", "Import a supported OWL expression or replace the anonymous node with a named IRI.", "", item.id, record.id));
+    }
+    for (const quad of parsed.quads) {
+      if (quad.subject.termType === "NamedNode") known.set(quad.subject.value, (known.get(quad.subject.value) || 0) + 1);
+      if (quad.predicate.value === RDF_TYPE && quad.object.termType === "NamedNode") {
+        if (!declarations.has(quad.subject.value)) declarations.set(quad.subject.value, new Set());
+        declarations.get(quad.subject.value).add(quad.object.value);
+        if (record.editable) addMap(localDeclarations, quad.subject.value, record.id);
+        else importedDeclarations.add(quad.subject.value);
+        if (quad.object.value === OWL + "Ontology") ontologyIris.add(quad.subject.value);
+      }
+      if (quad.predicate.value === RDFS_LABEL && quad.object.termType === "Literal") {
+        const normalized = quad.object.value.trim().toLowerCase();
+        if (!labels.has(normalized)) labels.set(normalized, []);
+        labels.get(normalized).push(quad.subject.value);
+      }
+    }
+  }
+  for (const [prefix, iri] of Object.entries(state.project.prefixes)) {
+    if (["rdf", "rdfs", "owl", "xsd"].includes(prefix) && iri !== DEFAULT_PREFIXES[prefix]) {
+      findings.push(finding("prefix-reserved", "error", `Reserved prefix ${prefix}: is mapped incorrectly.`, "Core vocabulary prefixes must not be repurposed.", "Restore the canonical IRI.", iri));
+    }
+    const prefixValues = Object.entries(state.project.prefixes);
+    for (const [prefix, iri] of prefixValues) {
+      const duplicate = prefixValues.find(([candidate, value]) => candidate !== prefix && value === iri);
+      if (duplicate) findings.push(finding("prefix-iri-collision", "error", `Namespaces ${prefix}: and ${duplicate[0]}: have the same IRI.`, "Ambiguous prefix mappings make exported Turtle harder to reason about.", "Keep one mapping for that namespace.", iri));
+    }
+  }
+  for (const [label, iris] of labels) {
+    const unique = [...new Set(iris)];
+    if (unique.length > 1) {
+      for (const iri of unique) findings.push(finding("duplicate-label", "warning", `Duplicate normalized label: ${label}`, "Labels are ambiguous for human search.", "Add a qualifier or alternate label.", iri));
+    }
+  }
+  for (const quad of localQuads) {
+    for (const term of [quad.subject, quad.predicate, quad.object]) {
+      if (term.termType === "NamedNode" && !term.value.match(/^[A-Za-z][A-Za-z0-9+.-]*:/)) {
+        findings.push(finding("relative-iri", "error", `Relative IRI: ${term.value}`, "An entity or predicate without an absolute IRI is not portable.", "Assign an absolute IRI or configure a base IRI.", term.value, quadKey(quad)));
+      }
+    }
+  }
+  const subclass = new Map();
+  const subproperty = new Map();
+  for (const quad of allQuads) {
+    if (quad.predicate.value === RDFS_SUBCLASS) addMap(subclass, quad.subject.value, quad.object.value);
+    if (quad.predicate.value === RDFS_SUBPROP) addMap(subproperty, quad.subject.value, quad.object.value);
+  }
+  detectCycles(subclass, "cyclic-subclass", "class hierarchy", findings);
+  detectCycles(subproperty, "cyclic-subproperty", "property hierarchy", findings);
+  detectDisjointAncestorCrossings(allQuads, findings);
+  detectValueTypeMisuse(allQuads, declarations, findings);
+  detectFunctionalReview(allQuads, findings);
+  detectOnlyWithoutSome(allQuads, findings);
+  detectUnknownTerms(localQuads, allQuads, known, findings);
+  detectOrphans(localQuads, allQuads, findings);
+  detectAnnotationDomains(allQuads, declarations, findings);
+  detectIriOwnership(localDeclarations, importedDeclarations, findings);
+  detectUnresolvedImports(allQuads, ontologyIris, findings);
+  detectDeprecatedReferences(localQuads, allQuads, findings);
+  detectAmbiguousPunning(declarations, findings);
+  detectPropertyChainRanges(allQuads, findings);
+  const waived = (item) => state.project.waivers.some((waiver) => waiver.findingId === item.id);
+  findings.forEach((item) => { item.waived = waived(item); });
+  const blocking = findings.filter((item) => item.severity === "error" && !item.waived);
+  state.qc = {
+    ranAt: new Date().toISOString(),
+    durationMs: Math.round(performance.now() - start),
+    reasoner: "none",
+    counts: {
+      modules: state.project.modules.length,
+      imports: state.project.imports.length,
+      quads: allQuads.length,
+      namedSubjects: new Set(allQuads.filter((quad) => quad.subject.termType === "NamedNode").map((quad) => quad.subject.value)).size,
+      blankNodes: blankCount,
+      findings: findings.length,
+      errors: blocking.length,
+    },
+    findings,
+    ok: blocking.length === 0,
+  };
+  renderStatus();
+  return state.qc;
+}
+
+function detectCycles(adjacency, ruleId, label, findings) {
+  const visiting = new Set();
+  const visited = new Set();
+  function visit(node, path) {
+    if (visiting.has(node)) {
+      findings.push(finding(ruleId, "error", `Cycle in ${label}`, `Asserted ancestry revisits ${curie(node)}.`, "Remove one asserted parent or super-property.", node, [...path, node].join(" ")));
+      return;
+    }
+    if (visited.has(node)) return;
+    visiting.add(node);
+    for (const next of adjacency.get(node) || []) visit(next, [...path, node]);
+    visiting.delete(node);
+    visited.add(node);
+  }
+  for (const node of adjacency.keys()) visit(node, []);
+}
+
+function detectDisjointAncestorCrossings(quads, findings) {
+  const parents = new Map();
+  const disjoint = new Set();
+  for (const quad of quads) {
+    if (quad.predicate.value === RDFS_SUBCLASS) addMap(parents, quad.subject.value, quad.object.value);
+    if (quad.predicate.value === OWL + "disjointWith") disjoint.add([quad.subject.value, quad.object.value].sort().join("|"));
+  }
+  if (disjoint.size === 0) return;
+  const ancestorCache = new Map();
+  function ancestors(node, visiting = new Set()) {
+    if (ancestorCache.has(node)) return ancestorCache.get(node);
+    const seen = new Set();
+    if (visiting.has(node)) return seen;
+    visiting.add(node);
+    for (const parent of parents.get(node) || []) {
+      seen.add(parent);
+      for (const ancestor of ancestors(parent, visiting)) {
+        seen.add(ancestor);
+      }
+    }
+    visiting.delete(node);
+    const result = [...seen];
+    ancestorCache.set(node, result);
+    return result;
+  }
+  for (const node of parents.keys()) {
+    const set = new Set(ancestors(node));
+    for (const pair of disjoint) {
+      const [left, right] = pair.split("|");
+      if (set.has(left) && set.has(right)) {
+        findings.push(finding("disjoint-ancestor-crossing", "error", "Class has asserted disjoint ancestors", `${curie(node)} inherits from ${curie(left)} and ${curie(right)}, which are asserted disjoint.`, "Review the class placement. Do not remove disjointness merely to silence the check.", node));
+      }
+    }
+  }
+}
+
+function detectValueTypeMisuse(quads, declarations, findings) {
+  for (const quad of quads) {
+    const types = declarations.get(quad.predicate.value) || new Set();
+    if (types.has(OWL + "ObjectProperty") && quad.object.termType === "Literal") {
+      findings.push(finding("object-property-literal", "error", "Object property has a literal value", `${curie(quad.predicate.value)} is an object property.`, "Use an IRI object or a datatype property.", quad.subject.value, quadKey(quad)));
+    }
+    if (types.has(OWL + "DatatypeProperty") && quad.object.termType !== "Literal") {
+      findings.push(finding("datatype-property-iri", "error", "Datatype property has an IRI value", `${curie(quad.predicate.value)} is a datatype property.`, "Use a literal value or an object property.", quad.subject.value, quadKey(quad)));
+    }
+  }
+}
+
+function detectFunctionalReview(quads, findings) {
+  const warned = new Set();
+  for (const quad of quads) {
+    if (quad.predicate.value === RDF_TYPE && [OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty"].includes(quad.object.value)) {
+      if (!warned.has(quad.subject.value)) {
+        warned.add(quad.subject.value);
+        findings.push(finding("functional-identity-review", "warning", "Identity-affecting property characteristic", `${curie(quad.subject.value)} is functional or inverse-functional. Under OWL, multiple values may be inferred to be the same individual.`, "Confirm the intended identity effect before export.", quad.subject.value));
+      }
+    }
+    if ([OWL + "cardinality", OWL + "minCardinality", OWL + "maxCardinality", OWL + "qualifiedCardinality", OWL + "minQualifiedCardinality", OWL + "maxQualifiedCardinality"].includes(quad.predicate.value)) {
+      findings.push(finding("cardinality-identity-review", "warning", "Cardinality can imply identity", "OWL does not use a unique-name assumption; exact or inverse-functional constraints can identify distinct IRIs.", "Review identity assumptions or use a data-shape system outside this MVP.", quad.subject.value));
+    }
+  }
+}
+
+function detectOnlyWithoutSome(quads, findings) {
+  const map = new Map();
+  for (const quad of quads) {
+    if (quad.subject.termType === "BlankNode") {
+      if (!map.has(quad.subject.value)) map.set(quad.subject.value, []);
+      map.get(quad.subject.value).push(quad);
+    }
+  }
+  const restrictions = [...map.values()].map((rows) => ({
+    property: rows.find((row) => row.predicate.value === OWL + "onProperty")?.object.value,
+    only: rows.find((row) => row.predicate.value === OWL + "allValuesFrom"),
+    some: rows.find((row) => row.predicate.value === OWL + "someValuesFrom"),
+  })).filter((row) => row.property);
+  for (const row of restrictions) {
+    if (row.only && !restrictions.some((other) => other !== row && other.property === row.property && other.some)) {
+      findings.push(finding("bare-only", "warning", "An `only` restriction has no matching `some`", "A universal restriction is vacuously true when no value exists.", "Add an existence restriction or record why absence is acceptable.", row.only.subject.value));
+    }
+  }
+}
+
+function detectUnknownTerms(localQuads, allQuads, known, findings) {
+  const declared = new Set(allQuads.filter((quad) => quad.predicate.value === RDF_TYPE).map((quad) => quad.subject.value));
+  const builtins = [OWL, RDF, RDFS, XSD];
+  const reported = new Set();
+  for (const quad of localQuads) {
+    const referenced = [quad.subject, quad.predicate, quad.object].filter((term) => term.termType === "NamedNode").map((term) => term.value);
+    for (const iri of referenced) {
+      if (builtins.some((base) => iri.startsWith(base))) continue;
+      if (iri.startsWith(state.project.baseIRI) && !declared.has(iri) && iri !== quad.subject.value) {
+        findings.push(finding("unknown-local-term", "error", "Reference to an undeclared local term", `${curie(iri)} is used but not declared.`, "Create the term or correct the IRI.", iri, quadKey(quad)));
+      }
+      if (!known.has(iri) && !declared.has(iri) && !iri.startsWith(state.project.baseIRI) && !builtins.some((base) => iri.startsWith(base))) {
+        const key = `unknown-foreign-term:${iri}`;
+        if (!reported.has(key)) {
+          reported.add(key);
+          findings.push(finding("unknown-foreign-term", "error", "Reference to an unknown foreign term", `${curie(iri)} is used but not declared by a loaded import.`, "Import the vocabulary, correct the IRI, or declare the term locally only when it is truly in your namespace.", iri, quadKey(quad)));
+        }
+      }
+    }
+  }
+}
+
+function detectOrphans(localQuads, allQuads, findings) {
+  const localDeclarations = new Set(localQuads.filter((quad) => quad.predicate.value === RDF_TYPE && quad.object.value !== OWL + "Ontology").map((quad) => quad.subject.value));
+  const referenced = new Set();
+  for (const quad of allQuads) {
+    if (quad.predicate.value === RDF_TYPE) continue;
+    if (quad.subject.termType === "NamedNode") referenced.add(quad.subject.value);
+    if (quad.object.termType === "NamedNode") referenced.add(quad.object.value);
+  }
+  for (const iri of localDeclarations) {
+    if (!referenced.has(iri)) findings.push(finding("orphan-local", "info", "Local entity has no asserted relationships", `${curie(iri)} is declared without a parent, fact or usage.`, "Connect it to the ontology or confirm it is intentionally standalone.", iri));
+  }
+}
+
+function detectAnnotationDomains(quads, declarations, findings) {
+  const annotation = new Set([...declarations].filter(([, types]) => types.has(OWL + "AnnotationProperty")).map(([iri]) => iri));
+  for (const quad of quads) {
+    if ([RDFS_DOMAIN, RDFS_RANGE].includes(quad.predicate.value) && annotation.has(quad.subject.value)) {
+      findings.push(finding("annotation-domain-range", "warning", "Annotation property has a logical domain or range", "Domain and range are ignored for annotation semantics by reasoners.", "Move the domain/range to an object or datatype property, or remove it.", quad.subject.value));
+    }
+  }
+}
+
+function detectIriOwnership(localDeclarations, importedDeclarations, findings) {
+  for (const [iri, sources] of localDeclarations) {
+    const unique = [...new Set(sources)];
+    if (unique.length > 1) findings.push(finding(
+      "iri-declared-in-multiple-modules", "warning", "IRI declaration is split across local modules",
+      "One identity is intentionally declared in multiple modules; this is allowed only when each module owns distinct facts.",
+      "Confirm the split ownership or consolidate the declaration.", iri
+    ));
+    if (importedDeclarations.has(iri)) findings.push(finding(
+      "reserved-foreign-iri", "error", "Local term redefines an imported IRI",
+      "A local assertion redeclares an entity owned by a read-only import.",
+      "Use another local IRI and reference the imported entity instead.", iri
+    ));
+  }
+}
+
+function detectUnresolvedImports(quads, ontologyIris, findings) {
+  for (const quad of quads) {
+    if (quad.predicate.value !== OWL + "imports") continue;
+    const target = quad.object.value;
+    const declaredImport = state.project.imports.find((item) => item.url === target);
+    if (!ontologyIris.has(target) && !declaredImport) {
+      findings.push(finding("unresolved-import", "warning", "OWL import is not loaded", `${curie(target)} is asserted but no cached import satisfies it.`, "Load the dependency as a read-only import or record why only the URL is retained.", target));
+    }
+  }
+}
+
+function detectDeprecatedReferences(localQuads, allQuads, findings) {
+  const deprecated = new Set(allQuads
+    .filter((quad) => quad.predicate.value === OWL + "deprecated"
+      && quad.object.termType === "Literal"
+      && ["true", "1"].includes(String(quad.object.value).toLowerCase()))
+    .map((quad) => quad.subject.value));
+  for (const quad of localQuads) {
+    for (const term of [quad.subject, quad.predicate, quad.object]) {
+      if (term.termType === "NamedNode" && deprecated.has(term.value)) findings.push(finding(
+        "deprecated-reference", "warning", "New local statement references a deprecated entity",
+        `${curie(term.value)} is marked deprecated.`, "Point the statement at the replacement entity or record a waiver.", term.value, quadKey(quad)
+      ));
+    }
+  }
+}
+
+function detectAmbiguousPunning(declarations, findings) {
+  for (const [iri, types] of declarations) {
+    const classUse = types.has(OWL + "Class");
+    const individualUse = types.has(OWL + "NamedIndividual");
+    const propertyUse = [OWL + "ObjectProperty", OWL + "DatatypeProperty", OWL + "AnnotationProperty"].some((type) => types.has(type));
+    if (classUse && (individualUse || propertyUse)) findings.push(finding(
+      "ambiguous-punning", "warning", "IRI is punned across OWL entity categories",
+      "The IRI carries a class identity and an individual or property identity in the same graph.",
+      "Confirm the pun is deliberate and describe the vocabulary convention; otherwise use separate IRIs.", iri
+    ));
+  }
+}
+
+function detectPropertyChainRanges(quads, findings) {
+  const domains = new Map();
+  const ranges = new Map();
+  const chains = [];
+  for (const quad of quads) {
+    if (quad.predicate.value === RDFS_DOMAIN) domains.set(quad.subject.value, quad.object.value);
+    if (quad.predicate.value === RDFS_RANGE) ranges.set(quad.subject.value, quad.object.value);
+    if (quad.predicate.value === OWL + "propertyChainAxiom") chains.push([quad.subject.value, quad.object.value]);
+  }
+  for (const [property, head] of chains) {
+    const links = renderRdfList(head);
+    for (let index = 0; index < links.length - 1; index += 1) {
+      const left = [...state.indexes.entities.values()].find((entity) => entity.label === links[index])?.iri;
+      const right = [...state.indexes.entities.values()].find((entity) => entity.label === links[index + 1])?.iri;
+      if (left && right && ranges.get(left) && domains.get(right) && ranges.get(left) !== domains.get(right)) findings.push(finding(
+        "property-chain-range-domain", "warning", "Property chain range and next domain differ",
+        "The asserted chain may not compose cleanly under the declared domain and range.",
+        "Review the participating properties or add the necessary class hierarchy.", property, `${left} ${right}`
+      ));
+    }
+  }
+}
+
+function waiveFinding(item) {
+  const reason = prompt("Record a reason for waiving this finding:", "Reviewed for this export");
+  if (reason === null || !reason.trim()) return;
+  state.project.waivers.push({ findingId: item.id, reason: reason.trim(), at: new Date().toISOString() });
+  state.qc = null;
+  setDirty();
+  runQualityChecks();
+  render();
+}
+
+/* ── Import transaction ───────────────────────────────────────────────────── */
+
+const PRESETS = JSON.parse(byId("built-in-presets").textContent);
+
+async function importSources(sources, kind = "import") {
+  const candidates = [];
+  const knownIdentities = new Set(state.project.imports.map((record) => {
+    const parsed = parseOntologyDocument(record.text, state.project.baseIRI);
+    if (!parsed.ok) return `${record.name}|`;
+    const identity = ontologyIdentity(parsed.quads);
+    return `${identity.ontologyIri}|${identity.versionIri}`;
+  }));
+  for (const source of sources) {
+    const parsed = isRdfXml(source.text)
+      ? parseRdfXml(source.text, state.project.baseIRI)
+      : await workerTask("parse", { text: source.text, baseIRI: state.project.baseIRI });
+    if (!parsed.ok) throw new Error(`${source.name}: ${parsed.error}`);
+    const quads = parsed.quads.map ? parsed.quads.map(quadFromJSON) : source.text ? parseTurtle(source.text, state.project.baseIRI).quads : [];
+    const policy = blankNodePolicy(quads);
+    if (!policy.ok) {
+      throw new Error(`${source.name}: ${policy.unsupported[0].reason}. Transaction rolled back.`);
+    }
+    const identity = ontologyIdentity(quads);
+    const identityKey = `${identity.ontologyIri}|${identity.versionIri}`;
+    if (kind === "import" && identity.ontologyIri && knownIdentities.has(identityKey)) {
+      showToast(`${source.name} is already loaded at this ontology release.`);
+      continue;
+    }
+    if (identity.ontologyIri) knownIdentities.add(identityKey);
+    candidates.push({ ...source, ...identity, prefixes: parsed.prefixes || {}, quads });
+  }
+  if (!candidates.length) return;
+  const before = snapshotProject();
+  try {
+    applyMutation(`import ${candidates.length} source(s)`, () => {
+      for (const source of candidates) {
+        if (kind === "module") {
+          state.project.modules.push({
+            id: uid(), name: source.name.replace(/\.(ttl|turtle)$/i, ""), text: source.text,
+            prefixes: { ...state.project.prefixes, ...source.prefixes }, editable: true, source: source.url || "file",
+          });
+        } else {
+          state.project.imports.push({
+            id: uid(), name: source.name, text: source.text, url: source.url || "",
+            prefixes: { ...state.project.prefixes, ...source.prefixes }, editable: false,
+            presetId: source.presetId || "", release: source.release || "",
+            importedAt: new Date().toISOString(),
+          });
+        }
+      }
+    });
+    if (state.project.preferences.autoCheck) runQualityChecks();
+    showToast(`Imported ${candidates.length} ${kind === "module" ? "module" : "read-only ontology"} atomically.`);
+  } catch (error) {
+    state.project = JSON.parse(before);
+    loadAllStores();
+    render();
+    throw error;
+  }
+}
+
+function ontologyIdentity(quads) {
+  const ontology = quads.find((quad) => quad.predicate.value === RDF_TYPE && quad.object.value === OWL + "Ontology");
+  const version = ontology && quads.find((quad) => quad.subject.value === ontology.subject.value && quad.predicate.value === OWL + "versionIRI");
+  return { ontologyIri: ontology?.subject.value || "", versionIri: version?.object.value || "" };
+}
+
+async function readFileSources(fileList) {
+  return Promise.all([...fileList].map(async (file) => ({ name: file.name, text: await file.text(), url: "" })));
+}
+
+async function importPreset(id) {
+  const preset = PRESETS.find((item) => item.id === id);
+  if (!preset) return;
+  try {
+    const response = await fetch(preset.url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    const text = await response.text();
+    await importSources([{ ...preset, name: `${preset.name}-${preset.release}.ttl`, text }]);
+    closeModal();
+  } catch (error) {
+    openModal(`Import ${preset.name}`, `
+      <div class="callout error">${esc(error.message)}</div>
+      <p>The browser could not fetch this URL directly. GitHub Pages has no trusted proxy in this MVP.</p>
+      <p>Download the pinned release, then import it as a local Turtle file. Your existing workspace is unchanged.</p>
+      <ol><li><a href="${esc(preset.url)}" target="_blank" rel="noopener">Download ${esc(preset.name)}</a></li><li>Choose <b>Local files</b> in the Import dialog.</li></ol>
+    `, '<button value="cancel">Close</button>');
+  }
+}
+
+/* ── ZIP import/export (store method) ─────────────────────────────────────── */
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function setU16(view, offset, value) {
+  view.setUint16(offset, value, true);
+}
+
+function setU32(view, offset, value) {
+  view.setUint32(offset, value, true);
+}
+
+async function createZip(entries) {
+  const encoder = new TextEncoder();
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name);
+    const data = entry.bytes instanceof Uint8Array ? entry.bytes : encoder.encode(entry.text || "");
+    const crc = crc32(data);
+    const header = new Uint8Array(30 + name.length);
+    const view = new DataView(header.buffer);
+    setU32(view, 0, 0x04034b50);
+    setU16(view, 4, 20);
+    setU16(view, 6, 0);
+    setU16(view, 8, 0);
+    setU16(view, 10, 0);
+    setU16(view, 12, 0);
+    setU32(view, 14, crc);
+    setU32(view, 18, data.length);
+    setU32(view, 22, data.length);
+    setU16(view, 26, name.length);
+    setU16(view, 28, 0);
+    header.set(name, 30);
+    local.push(header, data);
+    const centralHeader = new Uint8Array(46 + name.length);
+    const centralView = new DataView(centralHeader.buffer);
+    setU32(centralView, 0, 0x02014b50);
+    setU16(centralView, 4, 20);
+    setU16(centralView, 6, 20);
+    setU16(centralView, 8, 0);
+    setU16(centralView, 10, 0);
+    setU16(centralView, 12, 0);
+    setU16(centralView, 14, 0);
+    setU32(centralView, 16, crc);
+    setU32(centralView, 20, data.length);
+    setU32(centralView, 24, data.length);
+    setU16(centralView, 28, name.length);
+    setU16(centralView, 30, 0);
+    setU16(centralView, 32, 0);
+    setU16(centralView, 34, 0);
+    setU16(centralView, 36, 0);
+    setU32(centralView, 38, 0);
+    setU32(centralView, 42, offset);
+    centralHeader.set(name, 46);
+    central.push(centralHeader);
+    offset += header.length + data.length;
+  }
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  setU32(endView, 0, 0x06054b50);
+  setU16(endView, 4, 0);
+  setU16(endView, 6, 0);
+  setU16(endView, 8, entries.length);
+  setU16(endView, 10, entries.length);
+  const centralSize = central.reduce((sum, row) => sum + row.length, 0);
+  setU32(endView, 12, centralSize);
+  setU32(endView, 16, offset);
+  setU16(endView, 20, 0);
+  return new Blob([...local, ...central, end], { type: "application/zip" });
+}
+
+async function readZip(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(bytes.buffer);
+  const decoder = new TextDecoder();
+  const entries = new Map();
+  let pos = 0;
+  while (pos + 30 <= bytes.length) {
+    const signature = view.getUint32(pos, true);
+    if (signature !== 0x04034b50) break;
+    const flags = view.getUint16(pos + 6, true);
+    const method = view.getUint16(pos + 8, true);
+    const crc = view.getUint32(pos + 14, true);
+    const compressed = view.getUint32(pos + 18, true);
+    const nameLength = view.getUint16(pos + 26, true);
+    const extraLength = view.getUint16(pos + 28, true);
+    if (flags & 0x08) throw new Error("ZIP data descriptors are not supported; export with store method disabled.");
+    if (method !== 0) throw new Error("Compressed project ZIP entries are not supported by this minimal reader.");
+    const name = decoder.decode(bytes.slice(pos + 30, pos + 30 + nameLength));
+    const start = pos + 30 + nameLength + extraLength;
+    const data = bytes.slice(start, start + compressed);
+    if (crc32(data) !== crc) throw new Error(`ZIP entry ${name} failed its CRC check.`);
+    entries.set(name, data);
+    pos = start + compressed;
+  }
+  return entries;
+}
+
+async function exportWorkspaceZip() {
+  const qc = runQualityChecks();
+  if (!qc.ok) {
+    showToast("Export blocked by error-severity findings. Review or waive them first.", "error");
+    openQc();
+    return;
+  }
+  const manifest = serializableProject();
+  const modules = {};
+  for (const module of state.project.modules) modules[module.name] = `modules/${module.name}.ttl`;
+  manifest.modules = manifest.modules.map((module) => ({
+    ...module,
+    text: undefined,
+    path: modules[module.name],
+  }));
+  manifest.imports = manifest.imports.map((item) => ({
+    ...item,
+    text: undefined,
+    path: `imports/snapshots/${item.name}`,
+  }));
+  const entries = [{ name: "ontology-project.json", text: JSON.stringify(manifest, null, 2) }];
+  for (const module of state.project.modules) entries.push({ name: `modules/${module.name}.ttl`, text: module.text });
+  entries.push({ name: "checks/latest.json", text: JSON.stringify(qc, null, 2) });
+  entries.push({ name: "imports/index.json", text: JSON.stringify(state.project.imports.map((item) => ({ ...item, text: undefined })), null, 2) });
+  for (const item of state.project.imports) entries.push({ name: `imports/snapshots/${item.name}`, text: item.text });
+  downloadBlob(await createZip(entries), `${slug(state.project.title)}-ontology-studio.zip`);
+  showToast("Workspace ZIP created.");
+}
+
+async function reopenWorkspaceZip(file) {
+  const entries = await readZip(file);
+  const manifestEntry = entries.get("ontology-project.json");
+  if (!manifestEntry) throw new Error("This ZIP has no ontology-project.json manifest.");
+  const manifest = JSON.parse(new TextDecoder().decode(manifestEntry));
+  if (manifest.schemaVersion !== SCHEMA_VERSION) throw new Error(`Unsupported workspace schema ${manifest.schemaVersion}.`);
+  for (const module of manifest.modules) {
+    const data = entries.get(module.path);
+    if (!data) throw new Error(`Workspace is missing ${module.path}.`);
+    module.text = new TextDecoder().decode(data);
+  }
+  for (const item of manifest.imports) {
+    const data = entries.get(item.path);
+    if (!data) throw new Error(`Workspace is missing ${item.path}.`);
+    item.text = new TextDecoder().decode(data);
+  }
+  const previous = state.project;
+  try {
+    state.project = manifest;
+    loadAllStores();
+    runQualityChecks();
+    state.undo = [];
+    state.redo = [];
+    state.selected = null;
+    setDirty();
+    render();
+    showToast("Workspace restored; search indexes were rebuilt.");
+  } catch (error) {
+    state.project = previous;
+    loadAllStores();
+    throw error;
+  }
+}
+
+function slug(value) {
+  return String(value || "ontology").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80) || "ontology";
+}
+
+/* ── Turtle and branch export ─────────────────────────────────────────────── */
+
+async function exportModule(module) {
+  const parsed = parseTurtle(module.text, state.project.baseIRI);
+  const text = await serializeTurtle(parsed.quads, module.prefixes, state.project.baseIRI);
+  downloadBlob(new Blob([text], { type: "text/turtle" }), `${slug(module.name)}.ttl`);
+}
+
+async function exportCombined() {
+  const quads = [...state.aggregate.values()].map((item) => item.quad);
+  const text = await serializeTurtle(quads, state.project.prefixes, state.project.baseIRI);
+  downloadBlob(new Blob([text], { type: "text/turtle" }), `${slug(state.project.title)}-combined.ttl`);
+}
+
+async function exportEntityBranch(iri) {
+  const pending = [iri];
+  const seen = new Set();
+  const selected = [];
+  while (pending.length) {
+    const current = pending.shift();
+    if (seen.has(current)) continue;
+    seen.add(current);
+    for (const raw of state.indexes.outgoing.get(current) || []) {
+      const quad = quadFromJSON(raw);
+      selected.push(quad);
+      if (quad.object.termType === "NamedNode" && [RDFS_SUBCLASS, RDFS_SUBPROP, OWL + "equivalentClass"].includes(quad.predicate.value)) {
+        pending.push(quad.object.value);
+      }
+    }
+  }
+  const text = await serializeTurtle(selected, state.project.prefixes, state.project.baseIRI);
+  downloadBlob(new Blob([text], { type: "text/turtle" }), `${slug(preferredLabel(iri))}-branch.ttl`);
+}
+
+async function exportSelectedTurtle() {
+  if (!state.selected) return;
+  const rows = state.indexes.outgoing.get(state.selected) || [];
+  const text = await serializeTurtle(rows.map(quadFromJSON), state.project.prefixes, state.project.baseIRI);
+  await navigator.clipboard.writeText(text);
+  showToast("Selected-entity Turtle copied.");
+}
+
+/* ── Render functions ────────────────────────────────────────────────────── */
+
+function renderStatus() {
+  if (!state.project) return;
+  byId("module-select").innerHTML = state.project.modules
+    .map((module) => `<option value="${esc(module.id)}">${esc(module.name)}${module.editable ? "" : " (read-only)"}</option>`)
+    .join("");
+  byId("module-select").value = state.project.activeModule;
+  byId("build-note").textContent = `· ${state.project.title}`;
+  byId("workspace-menu").title = state.project.title;
+  byId("save-state").textContent = state.dirty ? "Unsaved · autosaving…" : "Saved locally";
+  byId("selection-state").textContent = state.selected ? curie(state.selected) : "No selection";
+  const qc = state.qc;
+  byId("qc-state").textContent = qc
+    ? `${qc.counts.errors ? `${qc.counts.errors} blocking` : "Checks clear"} · ${qc.counts.findings} findings · No reasoner was run`
+    : "Checks not run";
+  const undo = document.querySelector('[data-act="undo"]');
+  const redo = document.querySelector('[data-act="redo"]');
+  if (undo) undo.disabled = state.undo.length === 0;
+  if (redo) redo.disabled = state.redo.length === 0;
+}
+
+function renderNavigator() {
+  const entities = visibleEntities();
+  const list = byId("entity-list");
+  if (!entities.length) {
+    list.innerHTML = `<div class="empty-state"><p>No matching ${esc(state.mode)} entities.</p><button class="primary" data-act="add-entity">Add entity</button></div>`;
+    return;
+  }
+  const shown = entities.slice(0, state.listLimit);
+  list.innerHTML = shown.map((entity) => {
+    const sources = [...entity.sources].map((id) => moduleById(id)?.name || state.project.imports.find((item) => item.id === id)?.name || "");
+    return `<button class="entity-row" role="option" data-select="${esc(entity.iri)}" aria-selected="${state.selected === entity.iri}">
+      <span class="entity-kind ${entity.imported ? "imported" : ""}">${kindLetter(entityKind(entity))}</span>
+      <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(curie(entity.iri))}</span></span>
+      <span class="entity-source">${entity.imported ? "import" : "local"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
+    </button>`;
+  }).join("") + (entities.length > shown.length
+    ? `<div class="callout" style="margin:8px"><b>${shown.length} of ${entities.length}</b> matching entities displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>`
+    : "");
+}
+
+function renderCanvas() {
+  if (!state.selected) {
+    byId("canvas-title").textContent = "Select an entity";
+    byId("canvas-summary").textContent = "The graph shows a bounded asserted neighborhood; it never starts with the whole ontology.";
+    byId("canvas").innerHTML = `<div class="empty-state"><h2>Asserted lineage</h2><p>Choose an entity from the navigator. Direct parents, children and relationships will appear here.</p></div>`;
+    return;
+  }
+  const relations = semanticRelations(state.selected);
+  const limit = state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit;
+  const shown = relations.slice(0, limit);
+  const total = relations.length;
+  byId("canvas-title").textContent = preferredLabel(state.selected);
+  byId("canvas-summary").textContent = `${shown.length} of ${total} direct asserted relationships shown${total > shown.length ? ` · ${total - shown.length} collapsed` : ""}`;
+  if (state.layout === "list") renderRelationList(shown);
+  else renderGraph(shown);
+}
+
+function renderRelationList(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.relation)) groups.set(row.relation, []);
+    groups.get(row.relation).push(row);
+  }
+  byId("canvas").innerHTML = `<div class="relation-list">${
+    [...groups].map(([name, items]) => `<section class="relation-group"><h3>${esc(name)}</h3>${items.map((row) => {
+      const other = row.direction === "in" ? row.subject : row.object;
+      const label = other.termType === "NamedNode" ? preferredLabel(other.value) : other.value;
+      return `<div class="relation-row">
+        <span class="relation-predicate">${esc(curie(row.predicate.value))}</span>
+        <button class="entity-button" data-select="${other.termType === "NamedNode" ? esc(other.value) : ""}" ${other.termType === "NamedNode" ? "" : "disabled"}>${esc(label)}</button>
+        <span class="badge">${row.direction === "in" ? "incoming" : "outgoing"}</span>
+      </div>`;
+    }).join("")}</section>`).join("")
+  }</div>`;
+}
+
+function renderGraph(rows) {
+  const width = Math.max(680, byId("canvas").clientWidth || 680);
+  const height = Math.max(520, byId("canvas").clientHeight || 520);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const nodeWidth = 174;
+  const nodeHeight = 52;
+  const nodes = new Map();
+  nodes.set(state.selected, { iri: state.selected, x: centerX, y: centerY, selected: true });
+  const edges = [];
+  const visibleRows = rows.filter((row) => row.object.termType !== "Literal" || row.relation.includes("expression") || row.relation === "restriction");
+  for (let index = 0; index < visibleRows.length; index += 1) {
+    const row = visibleRows[index];
+    const other = row.direction === "in" ? row.subject : row.object;
+    const key = other.termType === "NamedNode" ? other.value : `literal:${index}:${other.value}`;
+    if (!nodes.has(key)) {
+      const angle = -Math.PI + (index / Math.max(1, visibleRows.length - 1)) * Math.PI * 2;
+      const radiusX = Math.min(width * .36, 310);
+      const radiusY = Math.min(height * .34, 220);
+      nodes.set(key, { iri: other.termType === "NamedNode" ? other.value : null, label: other.value, x: centerX + Math.cos(angle) * radiusX, y: centerY + Math.sin(angle) * radiusY });
+    }
+    edges.push({ row, source: row.direction === "in" ? key : state.selected, target: row.direction === "in" ? state.selected : key });
+  }
+  const nodeMarkup = [...nodes].map(([key, node]) => {
+    const entity = node.iri ? state.indexes.entities.get(node.iri) : null;
+    const label = node.selected ? preferredLabel(node.iri) : entity?.label || node.label;
+    const imported = entity?.imported;
+    return `<g class="graph-node ${node.selected ? "selected" : ""} ${imported ? "imported" : ""}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" transform="translate(${node.x - nodeWidth / 2},${node.y - nodeHeight / 2})">
+      <rect width="${nodeWidth}" height="${nodeHeight}" rx="9"></rect>
+      <text x="12" y="20">${esc(truncate(label, 24))}</text>
+      <text x="12" y="38" style="font-size:10px;fill:var(--muted)">${esc(node.iri ? curie(node.iri) : "expression")}</text>
+    </g>`;
+  }).join("");
+  const edgeMarkup = edges.map(({ row, source, target }) => {
+    const from = nodes.get(source);
+    const to = nodes.get(target);
+    const labelX = (from.x + to.x) / 2;
+    const labelY = (from.y + to.y) / 2 - 4;
+    return `<path class="graph-edge" d="M ${from.x} ${from.y} L ${to.x} ${to.y}" marker-end="url(#arrow)"></path>
+      <path class="graph-edge-hit" d="M ${from.x} ${from.y} L ${to.x} ${to.y}" data-edge="${esc(row.predicate.value)}" tabindex="0"></path>
+      <text class="graph-edge-label" x="${labelX}" y="${labelY}" text-anchor="middle">${esc(truncate(row.relation, 26))}</text>`;
+  }).join("");
+  byId("canvas").innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Asserted relationships around ${esc(preferredLabel(state.selected))}">
+    <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="var(--muted)"></path></marker></defs>
+    ${edgeMarkup}${nodeMarkup}
+  </svg>`;
+}
+
+function truncate(value, length) {
+  const text = String(value ?? "");
+  return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+}
+
+function renderDetails() {
+  const details = byId("details");
+  if (!state.selected) {
+    details.innerHTML = `<div class="empty-state"><h2>No entity selected</h2><p>Select an entity to inspect identity, asserted relationships, provenance and Turtle.</p></div>`;
+    return;
+  }
+  const entity = state.indexes.entities.get(state.selected);
+  const kind = entityKind(entity);
+  const sourceNames = [...entity.sources].map((id) => moduleById(id)?.name || state.project.imports.find((item) => item.id === id)?.name);
+  const definitions = outgoingValues(entity.iri, IAO_DEF).concat(outgoingValues(entity.iri, SKOS_DEF)).map((term) => term.value);
+  const comments = outgoingValues(entity.iri, RDFS_COMMENT).map((term) => term.value);
+  const parents = outgoingValues(entity.iri, kind === "class" ? RDFS_SUBCLASS : RDFS_SUBPROP);
+  const children = incomingValues(entity.iri, kind === "class" ? RDFS_SUBCLASS : RDFS_SUBPROP);
+  const equivalents = outgoingValues(entity.iri, kind === "class" ? OWL + "equivalentClass" : OWL + "equivalentProperty");
+  const domains = outgoingValues(entity.iri, RDFS_DOMAIN);
+  const ranges = outgoingValues(entity.iri, RDFS_RANGE);
+  const findings = (state.qc?.findings || []).filter((item) => item.iri === entity.iri);
+  const editable = !entity.imported;
+  details.innerHTML = `
+    <div class="details-header">
+      <div class="badge ${editable ? "local" : ""}">${editable ? "Editable local" : "Read-only import"}</div>
+      <h2>${esc(entity.label)}</h2>
+      <span class="iri">${esc(entity.iri)}</span>
+      <div class="chip-row" style="margin-top:9px">
+        <span class="chip">${esc(kind)}</span>
+        <span class="chip">${esc(curie(entity.iri))}</span>
+      </div>
+    </div>
+    <section class="detail-section">
+      <h3>Identity</h3>
+      <dl class="detail-grid">
+        <dt>Label</dt><dd>${esc(entity.label)} <button class="help-button" data-act="copy" data-copy="${esc(entity.label)}" title="Copy label">⧉</button></dd>
+        <dt>IRI</dt><dd>${esc(entity.iri)} <button class="help-button" data-act="copy" data-copy="${esc(entity.iri)}" title="Copy IRI">⧉</button></dd>
+        <dt>CURIE</dt><dd>${esc(curie(entity.iri))}</dd>
+        <dt>Sources</dt><dd>${esc(sourceNames.join(", "))}</dd>
+      </dl>
+    </section>
+    <section class="detail-section">
+      <h3>Definition and annotations</h3>
+      ${definitions.length ? definitions.map((value) => `<p>${esc(value)}</p>`).join("") : `<p class="muted">No definition asserted.</p>`}
+      ${comments.map((value) => `<p>${esc(value)}</p>`).join("")}
+      ${editable ? `<div class="button-row"><button class="small" data-act="edit-label">Edit label</button><button class="small" data-act="edit-definition">Edit definition</button></div>` : ""}
+    </section>
+    ${renderRelationDetail(kind, parents, children, equivalents, domains, ranges, entity)}
+    <section class="detail-section">
+      <h3>Actions</h3>
+      ${editable ? renderEditorActions(kind) : `<p class="muted">Imported entities are searchable and may be referenced, but cannot be renamed or redefined without a separate local copy.</p>`}
+      <div class="button-row"><button class="small" data-act="copy-entity-turtle">Copy Turtle</button><button class="small" data-act="export-branch">Export branch</button><button class="small" data-act="pin-entity">Pin view</button>${editable ? `<button class="small" data-act="change-iri">Change IRI</button><button class="small danger" data-act="deprecate" data-help="deprecate">Deprecate</button>` : ""}</div>
+    </section>
+    <section class="detail-section">
+      <h3>Validation findings</h3>
+      ${findings.length ? findings.map((item) => renderFinding(item)).join("") : `<p class="muted">${state.qc ? "No findings on this entity. No reasoner was run." : "Run checks to inspect this entity."}</p>`}
+      <button class="small" data-act="run-checks">Run checks</button>
+    </section>
+    <section class="detail-section">
+      <h3>Raw asserted Turtle</h3>
+      <pre class="raw-turtle">${esc(renderEntityTurtlePreview(entity.iri))}</pre>
+    </section>`;
+}
+
+function renderRelationDetail(kind, parents, children, equivalents, domains, ranges, entity) {
+  const termChips = (terms, empty) => terms.length
+    ? `<div class="chip-row">${terms.filter((term) => term.termType !== "BlankNode").map((term) => `<button class="chip" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`).join("")}</div>`
+    : `<p class="muted">${empty}</p>`;
+  const restricted = state.indexes.outgoing.get(entity.iri) || [];
+  const expressionRows = restricted
+    .filter((row) => row.object.termType === "BlankNode" && [RDFS_SUBCLASS, OWL + "equivalentClass"].includes(row.predicate.value))
+    .map((row) => describeBlankExpression(row.object.value))
+    .filter(Boolean);
+  return `<section class="detail-section">
+      <h3>${kind === "class" ? "Parents and children" : kind === "individual" ? "Assertions" : "Hierarchy and usage"}</h3>
+      <div class="stack">
+        <div><strong>Parents</strong>${termChips(parents, "No direct asserted parent.")}</div>
+        <div><strong>Children</strong>${termChips(children, "No direct asserted child.")}</div>
+        <div><strong>Equivalent</strong>${termChips(equivalents, "No direct equivalence asserted.")}</div>
+        ${expressionRows.length ? `<div><strong>Expressions</strong><div class="chip-row">${expressionRows.map((value) => `<span class="chip">${esc(value)}</span>`).join("")}</div></div>` : ""}
+        ${kind !== "individual" && kind !== "class" ? `<div><strong>Domain</strong>${termChips(domains, "No domain asserted.")}</div><div><strong>Range</strong>${termChips(ranges, "No range asserted.")}</div>` : ""}
+      </div>
+    </section>`;
+}
+
+function renderEditorActions(kind) {
+  if (kind === "class") {
+    return `<div class="button-row">
+      <button class="small" data-act="add-parent" data-help="add-parent">Add parent</button>
+      <button class="small" data-act="add-equivalent" data-help="equivalent-class">Equivalent class</button>
+      <button class="small" data-act="add-disjoint">Disjoint class</button>
+      <button class="small" data-act="add-restriction">Add restriction</button>
+      <button class="small" data-act="add-expression">Advanced expression</button>
+    </div>`;
+  }
+  if (kind === "individual") {
+    return `<div class="button-row">
+      <button class="small" data-act="add-individual-type">Add class assertion</button>
+      <button class="small" data-act="add-object-fact">Object fact</button>
+      <button class="small" data-act="add-datatype-fact">Datatype fact</button>
+      <button class="small" data-act="same-as">Same as</button>
+      <button class="small" data-act="different-from">Different from</button>
+    </div>`;
+  }
+  return `<div class="button-row">
+      <button class="small" data-act="add-super-property">Add parent property</button>
+      <button class="small" data-act="add-domain" data-help="add-domain">Set domain</button>
+      <button class="small" data-act="add-range" data-help="add-range">Set range</button>
+      <button class="small" data-act="add-inverse">Inverse property</button>
+      <button class="small" data-act="property-chain" data-help="property-chain">Property chain</button>
+      <button class="small" data-act="characteristics">Characteristics</button>
+    </div>`;
+}
+
+function renderEntityTurtlePreview(iri) {
+  const entity = state.indexes.entities.get(iri);
+  if (!entity) return "";
+  const rows = entity.quads.map((item) => {
+    const q = item.quad;
+    return `${turtleToken(q.subject)} ${turtleToken(q.predicate)} ${turtleToken(q.object)} .`;
+  });
+  return rows.sort().join("\n") || `${turtleIri(iri)} a [] .`;
+}
+
+function renderFinding(item) {
+  const waiver = state.project.waivers.find((row) => row.findingId === item.id);
+  return `<article class="finding ${item.severity}">
+    <h4>${esc(item.ruleId)} · ${esc(item.message)}</h4>
+    <p>${esc(item.explanation)}</p>
+    <p><b>Repair:</b> ${esc(item.repair)}</p>
+    ${waiver ? `<p class="muted">Waived: ${esc(waiver.reason)}</p>` : ""}
+    <div class="finding-actions">
+      ${item.iri ? `<button class="small" data-select="${esc(item.iri)}">Open entity</button>` : ""}
+      ${item.severity === "error" && !waiver ? `<button class="small" data-waive="${esc(item.id)}">Waive with reason</button>` : ""}
+    </div>
+  </article>`;
+}
+
+function render() {
+  if (!state.project) return;
+  renderStatus();
+  renderNavigator();
+  renderCanvas();
+  renderDetails();
+}
+
+/* ── Dialog views ─────────────────────────────────────────────────────────── */
+
+function openNewWorkspace() {
+  openModal("Create workspace", `
+    <div class="form-grid">
+      <label for="workspace-title">Title</label><input id="workspace-title" name="title" value="Untitled ontology" autocomplete="off">
+      <label for="workspace-description">Description</label><textarea id="workspace-description" name="description"></textarea>
+      <label for="workspace-base">Base IRI</label><input id="workspace-base" name="base" value="https://example.org/ontology/">
+      <span class="field-help">New terms receive opaque stable IRIs under this base. Labels never become identifiers.</span>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-new-workspace">Create workspace</button>');
+}
+
+function openWorkspaceMenu() {
+  openModal("Workspace", `
+    <div class="stack">
+      <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(state.project.baseIRI)}</span></div>
+      <button data-act="add-module">Add module</button>
+      <button data-act="namespaces">Manage namespaces</button>
+      <button data-act="workspace-settings">Workspace settings</button>
+      <button data-act="run-checks">Run structural checks</button>
+      <button data-act="reopen">Reopen exported workspace ZIP</button>
+      <button data-act="recover">Recover last valid autosave</button>
+    </div>`,
+    '<button value="cancel">Close</button>');
+}
+
+function openAddModule() {
+  openModal("Add module", `
+    <div class="form-grid">
+      <label for="module-name">Module name</label><input id="module-name" name="name" value="domain" pattern="[A-Za-z0-9_-]+" required>
+      <span class="field-help">A module becomes a separate Turtle document. The UI edits one module at a time.</span>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-add-module">Add module</button>');
+}
+
+function openWorkspaceSettings() {
+  openModal("Workspace settings", `
+    <div class="form-grid">
+      <label>Title</label><input name="title" value="${esc(state.project.title)}">
+      <label>Description</label><textarea name="description">${esc(state.project.description)}</textarea>
+      <label>Base IRI</label><input name="base" value="${esc(state.project.baseIRI)}">
+      <label>IRI pattern</label><input name="pattern" value="${esc(state.project.allocation.pattern)}">
+      <span class="field-help">The literal <code>{n}</code> is replaced by the padded counter. Example: <code>${esc(state.project.allocation.patternExample)}</code></span>
+      <label>Graph neighbor limit</label><input name="graphLimit" type="number" min="1" max="200" value="${state.project.preferences.graphLimit}">
+      <label>Checks after edits</label><input name="autoCheck" type="checkbox" ${state.project.preferences.autoCheck ? "checked" : ""}>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-workspace-settings">Save settings</button>');
+}
+
+function openNamespaces() {
+  const rows = Object.entries(state.project.prefixes).sort(([a], [b]) => a.localeCompare(b)).map(([prefix, iri]) => `
+    <div class="relation-row" style="grid-template-columns:80px minmax(0,1fr) auto">
+      <code>${esc(prefix)}</code><span>${esc(iri)}</span>
+      <span><button class="small" data-edit-prefix="${esc(prefix)}">Edit</button> <button class="small danger" data-remove-prefix="${esc(prefix)}" data-help="remove-namespace">Remove</button></span>
+    </div>`).join("");
+  openModal("Namespace management", `<div class="callout warn">Removing a mapping never changes entity IRIs. Terms continue to display as full IRIs until another mapping is assigned.</div>
+    <div class="relation-group">${rows}</div><div class="button-row"><button class="primary" data-act="add-namespace">Add namespace</button></div>`,
+    '<button value="cancel">Close</button>');
+}
+
+function openNamespaceEdit(prefix = "", iri = "") {
+  openModal(prefix ? `Edit ${prefix}:` : "Add namespace", `
+    <div class="form-grid">
+      <label>Prefix</label><input name="prefix" value="${esc(prefix)}" pattern="[A-Za-z][A-Za-z0-9_-]*">
+      <label>IRI</label><input name="iri" value="${esc(iri)}">
+      <span class="field-help">Duplicate prefixes, duplicate IRIs and reserved RDF/OWL mappings are refused.</span>
+    </div>`,
+    `<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-namespace" data-original="${esc(prefix)}">Save</button>`);
+}
+
+function openAddEntity() {
+  openModal("Add entity", `
+    <div class="form-grid">
+      <label>Kind</label><select name="kind"><option value="class">Class</option><option value="individual">Named individual</option><option value="objectProperty">Object property</option><option value="datatypeProperty">Datatype property</option><option value="annotationProperty">Annotation property</option></select>
+      <label>Label</label><input name="label" autocomplete="off" autofocus>
+      <label>IRI</label><input name="iri" placeholder="Leave blank to allocate an opaque stable IRI">
+      <label>Definition</label><textarea name="definition"></textarea>
+      <span class="field-help">Recommended default IRI pattern: <code>${esc(state.project.baseIRI)}TERM_000001</code></span>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-add-entity">Add entity</button>');
+}
+
+function openRelation(action, helpKey = "") {
+  const entity = state.indexes.entities.get(state.selected);
+  const map = {
+    "add-parent": [RDFS_SUBCLASS, "Add parent", "Class"],
+    "add-equivalent": [OWL + "equivalentClass", "Add equivalent class", "Class"],
+    "add-disjoint": [OWL + "disjointWith", "Add disjoint class", "Class"],
+    "add-super-property": [RDFS_SUBPROP, "Add parent property", "Property"],
+    "add-domain": [RDFS_DOMAIN, "Set domain", "Class"],
+    "add-range": [RDFS_RANGE, "Set range", "Class or datatype"],
+    "add-inverse": [OWL + "inverseOf", "Set inverse property", "Object property"],
+    "add-individual-type": [RDF_TYPE, "Assert class membership", "Class"],
+    "add-object-fact": ["", "Add object-property fact", "Object property"],
+    "add-datatype-fact": ["", "Add datatype-property fact", "Datatype property"],
+    "same-as": [OWL + "sameAs", "Assert identity", "Individual"],
+    "different-from": [OWL + "differentFrom", "Assert difference", "Individual"],
+  };
+  const [predicate, title] = map[action];
+  let allowed = null;
+  if (title.includes("Class")) allowed = ["class"];
+  if (title.includes("Individual") || title.includes("identity") || title.includes("difference")) allowed = ["individual"];
+  if (title.includes("property")) allowed = entityKind(entity).includes("Property") ? [entityKind(entity)] : ["objectProperty", "datatypeProperty", "annotationProperty"];
+  let body = `<div class="callout ${action === "add-equivalent" || action === "add-domain" || action === "add-range" ? "warn" : ""}">
+      ${helpKey && HELP[helpKey] ? `${esc(HELP[helpKey][1])}<br><i>Example: ${esc(HELP[helpKey][2])}</i>` : "This adds one asserted RDF statement to the active local module."}
+    </div>`;
+  if (action === "add-object-fact") {
+    body += `<div class="form-grid"><label>Property</label><select name="predicate">${objectOptions(["objectProperty"])}</select><label>Object</label><select name="object">${objectOptions(["individual"])}</select></div>`;
+  } else if (action === "add-datatype-fact") {
+    body += `<div class="form-grid"><label>Property</label><select name="predicate">${objectOptions(["datatypeProperty"])}</select><label>Literal</label><input name="object"><label>Datatype</label><select name="datatype"><option value="${XSD}string">xsd:string</option><option value="${XSD}integer">xsd:integer</option><option value="${XSD}decimal">xsd:decimal</option><option value="${XSD}boolean">xsd:boolean</option><option value="${XSD}dateTime">xsd:dateTime</option></select></div>`;
+  } else if (action === "add-range") {
+    body += `<div class="form-grid"><label>Class or datatype</label><select name="object">${objectOptions(["class"])}<option value="${XSD}string">${XSD}string</option><option value="${XSD}integer">${XSD}integer</option><option value="${XSD}dateTime">${XSD}dateTime</option></select></div>`;
+  } else {
+    body += `<div class="form-grid"><label>Target</label><select name="object">${objectOptions(allowed)}</select></div>`;
+  }
+  openModal(title, body, `<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-relation" data-predicate="${esc(predicate)}" data-action="${esc(action)}">Save</button>`);
+}
+
+function openRestriction() {
+  openModal("Add class restriction", `
+    <div class="callout warn"><b>Open-world warning:</b> <code>only</code> does not require a value. Cardinality can infer identity because OWL has no unique-name assumption.</div>
+    <div class="form-grid">
+      <label>Property</label><select name="property">${objectOptions(["objectProperty", "datatypeProperty"])}</select>
+      <label>Quantifier</label><select name="operator"><option value="some">some values from</option><option value="only">only values from</option><option value="value">has value</option><option value="min">minimum cardinality</option><option value="max">maximum cardinality</option><option value="exactly">exact cardinality</option></select>
+      <label>Class / value</label><input name="filler" list="entity-options"><datalist id="entity-options">${[...state.indexes.entities.values()].map((entity) => `<option value="${esc(entity.iri)}">${esc(entity.label)}</option>`).join("")}</datalist>
+      <label>Number</label><input name="cardinality" type="number" min="0" value="1">
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-restriction">Add restriction</button>');
+}
+
+function openExpression() {
+  openModal("Equivalent-class expression", `
+    <div class="callout warn">This is a necessary-and-sufficient definition. A reasoner may classify other entities under ${esc(preferredLabel(state.selected))}.</div>
+    <div class="form-grid">
+      <label>Manchester expression</label><textarea name="expression" placeholder="ex:Vehicle and ex:hasPart some ex:Battery"></textarea>
+      <span class="field-help">Supported: class IRIs/CURIEs, <code>some</code>, <code>only</code>, <code>value</code>, <code>and</code>, <code>or</code>, <code>not</code>, <code>min/max/exactly N</code>. Use CURIEs with declared prefixes.</span>
+    </div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-expression">Save expression</button>');
+}
+
+function openPropertyChain() {
+  openModal("Add property chain", `
+    <div class="callout"><b>Order matters.</b> The first property followed by the second implies this selected property.</div>
+    <div class="form-grid"><label>Chain</label><textarea name="chain" placeholder="ex:locatedIn, ex:partOf"></textarea><span class="field-help">Enter two or more property CURIEs, separated by commas.</span></div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-property-chain">Add chain</button>');
+}
+
+function openChangeIri() {
+  const references = [...state.aggregate.values()].filter(({ quad }) =>
+    [quad.subject, quad.predicate, quad.object].some((term) => term.termType === "NamedNode" && term.value === state.selected)
+  ).length;
+  openModal("Change entity IRI", `
+    <div class="callout warn"><b>This rewrites local references.</b> ${references} asserted statements currently mention this IRI. Imported ontologies remain unchanged and are checked afterward.</div>
+    <div class="form-grid"><label>Current IRI</label><input value="${esc(state.selected)}" disabled><label>Replacement IRI</label><input name="iri" value="${esc(state.project.baseIRI)}TERM_000000"></div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary danger" data-act="confirm-change-iri">Preview and rewrite</button>');
+}
+
+function openDeprecate() {
+  openModal("Deprecate entity", `
+    <div class="callout warn">The entity keeps its stable IRI, is marked deprecated, and new work should point to an optional replacement. Existing historical references remain.</div>
+    <div class="form-grid"><label>Replacement</label><select name="replacement"><option value="">No replacement yet</option>${objectOptions(null).replace(`value="${esc(state.selected)}"`, `value="${esc(state.selected)}" disabled`)}</select><label>Confirmation</label><label><input type="checkbox" name="confirm" value="yes"> I understand this is an asserted deprecation, not deletion.</label></div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary danger" data-act="confirm-deprecate">Deprecate entity</button>');
+}
+
+function openCharacteristics() {
+  const types = outgoingValues(state.selected, RDF_TYPE).map((term) => term.value);
+  const items = CHARACTERISTICS.map(([iri, label]) => `<label><input type="checkbox" name="characteristic" value="${iri}" ${types.includes(iri) ? "checked" : ""}> ${esc(label)}</label>`).join("");
+  openModal("Property characteristics", `
+    <div class="callout warn">Functional and inverse-functional properties can infer identity. Reflexive or transitive characteristics also alter what a future reasoner may infer.</div>
+    <div class="characteristics">${items}</div>`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-characteristics">Save characteristics</button>');
+}
+
+function openImport() {
+  openModal("Import ontology sources", `
+    <section><h3>Local Turtle</h3><div class="drop-zone" id="drop-zone">Drop one or more <code>.ttl</code> or <code>.turtle</code> files here.<br><input type="file" id="import-files" accept=".ttl,.turtle,text/turtle" multiple></div></section>
+    <section style="margin-top:18px"><h3>Paste Turtle</h3><textarea name="paste" style="width:100%;min-height:140px"></textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
+    <section style="margin-top:18px"><h3>Public URL</h3><div class="navigator-row"><input name="url" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
+    <section style="margin-top:18px"><h3>Curated release-pinned presets</h3><div class="preset-grid">${PRESETS.map((preset) => `<article class="preset-card"><h3>${esc(preset.name)}</h3><p>${esc(preset.release)} · verified 2026-11-29</p><button data-preset="${esc(preset.id)}">Import preset</button></article>`).join("")}</div></section>
+    <div class="callout warn">Imports are read-only and committed as one transaction. A parse, dependency or unsupported-blank-node failure leaves the prior workspace unchanged.</div>`,
+    '<button value="cancel">Close</button>');
+}
+
+function openExport() {
+  openModal("Export", `
+    <div class="stack">
+      <div class="callout">Structural checks run before export. No reasoner is run, and a clean result does not claim consistency.</div>
+      <button class="primary" data-act="export-workspace">Whole workspace ZIP</button>
+      <button data-act="export-module">Active module Turtle</button>
+      <button data-act="export-combined">Combined Turtle</button>
+      <button data-act="export-selected-branch" ${state.selected ? "" : "disabled"}>Selected branch + asserted ancestry</button>
+      <button data-act="copy-entity-turtle" ${state.selected ? "" : "disabled"}>Copy selected-entity Turtle</button>
+    </div>`,
+    '<button value="cancel">Close</button>');
+}
+
+function openQc() {
+  const qc = state.qc || runQualityChecks();
+  openModal("Structural and profile checks", `
+    <div class="qc-summary">
+      <div class="metric"><strong>${qc.counts.modules}</strong> modules</div>
+      <div class="metric"><strong>${qc.counts.imports}</strong> imports</div>
+      <div class="metric"><strong>${qc.counts.quads}</strong> statements</div>
+      <div class="metric"><strong>${qc.counts.errors}</strong> blocking</div>
+    </div>
+    <div class="callout ${qc.ok ? "ok" : "error"}"><b>${qc.ok ? "Checks passed" : "Export is blocked"}</b><br>No reasoner was run. Structural findings do not establish logical consistency.</div>
+    ${qc.findings.length ? qc.findings.map((item) => renderFinding(item)).join("") : '<p>No structural or profile findings.</p>'}
+    <p class="muted">Checked in ${qc.durationMs} ms against ${qc.counts.namedSubjects} named subjects and ${qc.counts.blankNodes} structural blank nodes.</p>`,
+    '<button type="button" data-act="run-checks">Run again</button><button value="cancel">Close</button>');
+}
+
+function openCommandPalette() {
+  const commands = [
+    ["new", "New workspace", "new-workspace"],
+    ["import", "Import Turtle or ontology preset", "import"],
+    ["export", "Export workspace", "export"],
+    ["add", "Add entity", "add-entity"],
+    ["namespace", "Manage namespaces", "namespaces"],
+    ["qc", "Run structural checks", "run-checks"],
+    ["module", "Add module", "add-module"],
+    ["graph", "Show graph", "layout-graph"],
+    ["list", "Show relationship list", "layout-list"],
+  ];
+  openModal("Command palette", `<div class="palette"><input id="command-search" placeholder="Type a command" autocomplete="off"><div class="palette-results">${commands.map(([key, label, action]) => `<button class="palette-result" data-act="${action}"><span>${esc(label)}</span><kbd>${esc(key)}</kbd></button>`).join("")}</div></div>`, '<button value="cancel">Close</button>');
+  setTimeout(() => byId("command-search")?.focus(), 0);
+}
+
+/* ── Event handlers ───────────────────────────────────────────────────────── */
+
+async function performAction(action, target) {
+  try {
+    switch (action) {
+      case "new-workspace": openNewWorkspace(); break;
+      case "workspace-menu": openWorkspaceMenu(); break;
+      case "add-module": openAddModule(); break;
+      case "workspace-settings": openWorkspaceSettings(); break;
+      case "namespaces": openNamespaces(); break;
+      case "add-namespace": openNamespaceEdit(); break;
+      case "add-entity": openAddEntity(); break;
+      case "import": openImport(); break;
+      case "export": openExport(); break;
+      case "command": openCommandPalette(); break;
+      case "undo": undo(); break;
+      case "redo": redo(); break;
+      case "run-checks": runQualityChecks(); openQc(); break;
+      case "dismiss-banner": setBanner(""); break;
+      case "edit-label":
+        openModal("Rename label", `<div class="form-grid"><label>Label</label><input name="label" value="${esc(preferredLabel(state.selected))}"></div>`,
+          '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-label">Save label</button>');
+        break;
+      case "edit-definition": {
+        const existing = outgoingValues(state.selected, IAO_DEF)[0]?.value || "";
+        openModal("Edit definition", `<div class="form-grid"><label>Definition</label><textarea name="definition">${esc(existing)}</textarea></div>`,
+          '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-definition">Save definition</button>');
+        break;
+      }
+      case "add-parent":
+      case "add-equivalent":
+      case "add-disjoint":
+      case "add-super-property":
+      case "add-domain":
+      case "add-range":
+      case "add-inverse":
+      case "add-individual-type":
+      case "add-object-fact":
+      case "add-datatype-fact":
+      case "same-as":
+      case "different-from":
+        openRelation(action, action === "add-parent" ? "add-parent" : action === "add-domain" ? "add-domain" : action === "add-range" ? "add-range" : action === "add-equivalent" ? "equivalent-class" : "");
+        break;
+      case "add-restriction": openRestriction(); break;
+      case "add-expression": openExpression(); break;
+      case "property-chain": openPropertyChain(); break;
+      case "characteristics": openCharacteristics(); break;
+      case "copy": await navigator.clipboard.writeText(target.dataset.copy || ""); showToast("Copied."); break;
+      case "copy-entity-turtle": await exportSelectedTurtle(); closeModal(); break;
+      case "change-iri": openChangeIri(); break;
+      case "deprecate": openDeprecate(); break;
+      case "export-branch": await exportEntityBranch(state.selected); break;
+      case "pin-entity":
+        state.project.views[state.selected] = { layout: state.layout, savedAt: new Date().toISOString() };
+        setDirty(); showToast("Entity view pinned."); break;
+      case "fit":
+      case "reset-view": state.graphExpanded = false; renderCanvas(); break;
+      case "expand": state.graphExpanded = !state.graphExpanded; renderCanvas(); break;
+      case "load-more-entities": state.listLimit += 300; renderNavigator(); break;
+      case "layout-graph": state.layout = "graph"; renderCanvas(); closeModal(); break;
+      case "layout-list": state.layout = "list"; renderCanvas(); closeModal(); break;
+      case "confirm-new-workspace":
+        state.project = createWorkspace({ title: formValue("title"), description: formValue("description"), baseIRI: formValue("base") });
+        loadAllStores(); state.undo = []; state.redo = []; state.selected = null; state.qc = null;
+        setDirty(); closeModal(); render(); break;
+      case "confirm-add-module": {
+        const name = formValue("name").trim();
+        if (!name || state.project.modules.some((module) => module.name === name)) throw new Error("Module name must be unique.");
+        applyMutation("add module", () => state.project.modules.push({
+          id: uid(), name, text: `@prefix owl: <${OWL}> .\n\n<${state.project.baseIRI}${slug(name)}.owl> a owl:Ontology .\n`,
+          prefixes: { ...state.project.prefixes }, editable: true,
+        }));
+        closeModal(); break;
+      }
+      case "confirm-add-entity":
+        await addEntity({ kind: formValue("kind"), label: formValue("label").trim(), iri: formValue("iri").trim(), definition: formValue("definition").trim() });
+        closeModal(); break;
+      case "save-label": await setEntityAnnotation(state.selected, RDFS_LABEL, formValue("label")); closeModal(); break;
+      case "save-definition": await setEntityAnnotation(state.selected, IAO_DEF, formValue("definition")); closeModal(); break;
+      case "confirm-relation": await submitRelation(target); closeModal(); break;
+      case "confirm-restriction":
+        await addRestriction(state.selected, formValue("property"), formValue("operator"), formValue("filler"), formValue("cardinality"));
+        closeModal(); break;
+      case "confirm-expression": await addEquivalentExpression(state.selected, formValue("expression")); closeModal(); break;
+      case "confirm-change-iri": await rewriteEntityIri(state.selected, formValue("iri")); closeModal(); break;
+      case "confirm-deprecate":
+        if (!byId("modal").querySelector('[name="confirm"]').checked) throw new Error("Confirm the deprecation effect before proceeding.");
+        await deprecateEntity(state.selected, formValue("replacement"));
+        closeModal(); break;
+      case "confirm-property-chain": {
+        const chain = formValue("chain").split(",").map((item) => resolveTerm(item.trim())).filter(Boolean);
+        await addPropertyChain(state.selected, chain); closeModal(); break;
+      }
+      case "save-characteristics": {
+        const selected = new Set(checkedValues("characteristic"));
+        for (const [iri] of CHARACTERISTICS) {
+          const current = outgoingValues(state.selected, RDF_TYPE).some((term) => term.value === iri);
+          if (current !== selected.has(iri)) await setPropertyCharacteristic(state.selected, iri, selected.has(iri));
+        }
+        closeModal(); break;
+      }
+      case "save-workspace-settings":
+        applyMutation("update workspace settings", () => {
+          state.project.title = formValue("title").trim();
+          state.project.description = formValue("description").trim();
+          const nextBase = formValue("base").trim();
+          if (!/^https?:\/\//.test(nextBase)) throw new Error("Base IRI must be absolute HTTP(S).");
+          state.project.baseIRI = nextBase.endsWith("/") ? nextBase : `${nextBase}/`;
+          state.project.allocation.pattern = formValue("pattern").trim() || "TERM_{n}";
+          state.project.preferences.graphLimit = Number(formValue("graphLimit")) || 24;
+          state.project.preferences.autoCheck = !!byId("modal").querySelector('[name="autoCheck"]').checked;
+        });
+        closeModal(); break;
+      case "save-namespace": saveNamespace(target.dataset.original || ""); closeModal(); break;
+      case "import-paste-module":
+      case "import-paste-readonly": {
+        const text = formValue("paste");
+        if (!text.trim()) throw new Error("Paste Turtle before importing.");
+        await importSources([{ name: "pasted.ttl", text }], action.endsWith("module") ? "module" : "import");
+        closeModal(); break;
+      }
+      case "import-url": {
+        const url = formValue("url").trim();
+        if (!url) throw new Error("Enter a public URL.");
+        const response = await fetch(url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+        await importSources([{ name: url.split("/").pop() || "import.ttl", text: await response.text(), url }]);
+        closeModal(); break;
+      }
+      case "export-workspace": await exportWorkspaceZip(); break;
+      case "export-module": await exportModule(activeModule()); break;
+      case "export-combined": await exportCombined(); break;
+      case "export-selected-branch": await exportEntityBranch(state.selected); break;
+      case "reopen": {
+        const input = document.createElement("input");
+        input.type = "file"; input.accept = ".zip,application/zip";
+        input.onchange = async () => input.files[0] && reopenWorkspaceZip(input.files[0]).then(closeModal).catch(reportError);
+        input.click(); break;
+      }
+      case "recover": {
+        const recovery = await idbGet("recovery");
+        if (!recovery?.project) throw new Error("No recovery snapshot is available.");
+        if (!confirm(`Restore autosave from ${new Date(recovery.savedAt).toLocaleString()}? Current unsaved changes will be replaced.`)) return;
+        state.project = recovery.project; loadAllStores(); setDirty(); render(); closeModal(); break;
+      }
+      default:
+        break;
+    }
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+async function submitRelation(target) {
+  const action = target.dataset.action;
+  const predicate = target.dataset.predicate;
+  if (action === "add-object-fact") return addNamedRelation(state.selected, formValue("predicate"), formValue("object"), "add object fact");
+  if (action === "add-datatype-fact") return setDatatypeFact(state.selected, formValue("predicate"), formValue("object"), formValue("datatype"));
+  return addNamedRelation(state.selected, predicate, formValue("object"), `add ${action.replace("add-", "")}`);
+}
+
+function saveNamespace(original) {
+  const prefix = formValue("prefix").trim();
+  const iri = formValue("iri").trim();
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(prefix)) throw new Error("Prefix must begin with a letter and contain only letters, digits, underscores or hyphens.");
+  if (!/^https?:\/\//.test(iri)) throw new Error("Namespace IRI must be absolute HTTP(S).");
+  applyMutation("update namespace", () => {
+    if (original && original !== prefix) delete state.project.prefixes[original];
+    if (state.project.prefixes[prefix] && prefix !== original) throw new Error(`Prefix ${prefix} already exists.`);
+    if (Object.entries(state.project.prefixes).some(([candidate, value]) => candidate !== original && candidate !== prefix && value === iri)) throw new Error("That namespace IRI is already mapped.");
+    if (DEFAULT_PREFIXES[prefix] && DEFAULT_PREFIXES[prefix] !== iri) throw new Error(`${prefix}: is reserved for ${DEFAULT_PREFIXES[prefix]}`);
+    state.project.prefixes[prefix] = iri;
+    for (const module of state.project.modules) {
+      if (original && original !== prefix) delete module.prefixes[original];
+      module.prefixes[prefix] = iri;
+    }
+  });
+}
+
+function handlePrefixClick(target) {
+  const edit = target.dataset.editPrefix;
+  const remove = target.dataset.removePrefix;
+  if (edit !== undefined) {
+    openNamespaceEdit(edit, state.project.prefixes[edit]);
+    return true;
+  }
+  if (remove !== undefined) {
+    if (DEFAULT_PREFIXES[remove]) {
+      showToast("Core RDF/OWL prefixes cannot be removed.", "error");
+      return true;
+    }
+    const iri = state.project.prefixes[remove];
+    const used = [...state.aggregate.values()].some(({ quad }) =>
+      [quad.subject, quad.predicate, quad.object].some((term) => term.termType === "NamedNode" && term.value.startsWith(iri))
+    );
+    const message = used
+      ? `Remove ${remove}:? ${curie(iri)} terms will display as full IRIs, but their identities will not change.`
+      : `Remove unused prefix ${remove}:?`;
+    if (confirm(message)) {
+      applyMutation("remove namespace mapping", () => {
+        delete state.project.prefixes[remove];
+        for (const module of state.project.modules) delete module.prefixes[remove];
+      });
+      openNamespaces();
+    }
+    return true;
+  }
+  return false;
+}
+
+function reportError(error) {
+  console.error(error);
+  showToast(error?.message || String(error), "error");
+}
+
+/* ── Initialization ───────────────────────────────────────────────────────── */
+
+async function init() {
+  const n3 = n3Status();
+  byId("build-note").textContent = n3.ok ? "local-first" : "parser unavailable";
+  if (!n3.ok) setBanner(n3.why, "error");
+  try {
+    state.db = await openDatabase();
+    const restored = await restoreProject();
+    if (!restored) state.project = createWorkspace();
+    initWorker();
+    loadAllStores();
+    const lastSelection = localStorage.getItem("ontology-studio:last-selection");
+    if (lastSelection && state.indexes.entities.has(lastSelection)) state.selected = lastSelection;
+    bindEvents();
+    render();
+    if (!restored) await persistProject();
+    if (state.project.preferences.autoCheck) runQualityChecks();
+  } catch (error) {
+    reportError(error);
+    setBanner(`Ontology Studio could not initialize: ${esc(error.message)}`, "error");
+  }
+}
+
+function bindEvents() {
+  document.addEventListener("click", async (event) => {
+    const tab = event.target.closest("[data-view]");
+    if (tab) {
+      state.mode = tab.dataset.view;
+      document.querySelectorAll("[data-view]").forEach((button) => button.classList.toggle("active", button === tab));
+      state.selected = null;
+      render();
+      return;
+    }
+    const layout = event.target.closest("[data-layout]");
+    if (layout) {
+      state.layout = layout.dataset.layout;
+      document.querySelectorAll("[data-layout]").forEach((button) => button.classList.toggle("active", button === layout));
+      renderCanvas();
+      return;
+    }
+    const selected = event.target.closest("[data-select]");
+    if (selected && selected.dataset.select) {
+      event.preventDefault();
+      selectEntity(selected.dataset.select);
+      return;
+    }
+    if (handlePrefixClick(event.target.closest("button") || event.target)) return;
+    const preset = event.target.closest("[data-preset]");
+    if (preset) return importPreset(preset.dataset.preset).catch(reportError);
+    const waiver = event.target.closest("[data-waive]");
+    if (waiver) {
+      const item = state.qc.findings.find((row) => row.id === waiver.dataset.waive);
+      if (item) waiveFinding(item);
+      return;
+    }
+    const action = event.target.closest("[data-act]");
+    if (action) {
+      event.preventDefault();
+      hideHelp();
+      await performAction(action.dataset.act, action);
+    }
+  });
+
+  document.addEventListener("change", async (event) => {
+    if (event.target.id === "module-select") {
+      state.project.activeModule = event.target.value;
+      setDirty();
+      renderStatus();
+    }
+    if (event.target.id === "source-filter") {
+      state.sourceFilter = event.target.value;
+      renderNavigator();
+    }
+    if (event.target.id === "import-files" && event.target.files?.length) {
+      try {
+        await importSources(await readFileSources(event.target.files));
+        closeModal();
+      } catch (error) { reportError(error); }
+    }
+  });
+
+  byId("search").addEventListener("input", debounce((event) => {
+    state.search = event.target.value;
+    state.listLimit = 300;
+    renderNavigator();
+  }, 80));
+  byId("search-definitions").addEventListener("change", (event) => {
+    state.searchDefinitions = event.target.checked;
+    renderNavigator();
+  });
+
+  document.addEventListener("input", (event) => {
+    if (event.target.id === "command-search") {
+      const query = event.target.value.toLowerCase();
+      byId("modal").querySelectorAll(".palette-result").forEach((row) => {
+        row.hidden = !row.textContent.toLowerCase().includes(query);
+      });
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const tag = event.target.tagName;
+    const editing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault(); openCommandPalette(); return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !editing) {
+      event.preventDefault(); event.shiftKey ? redo() : undo(); return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y" && !editing) {
+      event.preventDefault(); redo(); return;
+    }
+    if (event.key === "/" && !editing) {
+      event.preventDefault(); byId("search").focus(); return;
+    }
+    if (event.key === "Escape") hideHelp();
+  });
+
+  document.addEventListener("mouseover", (event) => {
+    const help = event.target.closest("[data-help]");
+    const edge = event.target.closest("[data-edge]");
+    const action = event.target.closest("[data-act]");
+    if (help) showHelp(help.dataset.help, event.clientX, event.clientY, { subject: state.selected });
+    else if (edge) {
+      const relation = predicateName(edge.dataset.edge);
+      showHelp(relation, event.clientX, event.clientY, { subject: state.selected });
+    } else if (action) showHelp(action.dataset.act, event.clientX, event.clientY, { subject: state.selected });
+  });
+  document.addEventListener("mouseout", (event) => {
+    if (event.target.closest("[data-help],[data-edge],[data-act]")) hideHelp();
+  });
+  document.addEventListener("focusin", (event) => {
+    const help = event.target.closest("[data-help]");
+    const action = event.target.closest("[data-act]");
+    const edge = event.target.closest("[data-edge]");
+    if (!help && !action && !edge) return;
+    const target = help || action || edge;
+    const rect = target.getBoundingClientRect();
+    showHelp(help?.dataset.help || action?.dataset.act || predicateName(edge.dataset.edge), rect.left, rect.bottom, { subject: state.selected });
+  });
+  document.addEventListener("focusout", hideHelp);
+
+  byId("modal-body").addEventListener("dragover", (event) => {
+    if (event.target.closest("#drop-zone")) {
+      event.preventDefault();
+      event.target.closest("#drop-zone").classList.add("drag");
+    }
+  });
+  byId("modal-body").addEventListener("dragleave", (event) => event.target.closest("#drop-zone")?.classList.remove("drag"));
+  byId("modal-body").addEventListener("drop", async (event) => {
+    const zone = event.target.closest("#drop-zone");
+    if (!zone) return;
+    event.preventDefault(); zone.classList.remove("drag");
+    try { await importSources(await readFileSources(event.dataTransfer.files)); closeModal(); }
+    catch (error) { reportError(error); }
+  });
+}
+
+window.OntologyStudio = {
+  createWorkspace,
+  parseTurtle,
+  parseRdfXml,
+  parseOntologyDocument,
+  serializeTurtle,
+  blankNodePolicy,
+  parseManchester,
+  expressionToQuads,
+  runQualityChecks,
+  loadAllStores,
+  visibleEntities,
+  selectEntity,
+  createZip,
+  readZip,
+  curie,
+  nextIri,
+  state,
+  init,
+};
+
+function bootstrap() {
+  if (document.readyState !== "loading") init();
+  else document.addEventListener("DOMContentLoaded", init, { once: true });
+}
+
+if (typeof document !== "undefined") bootstrap();

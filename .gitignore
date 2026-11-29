@@ -1,0 +1,9 @@
+tests/*.out
+tests/*.err
+tests/performance-*.json
+*.csv
+*.xlsx
+*.pkl
+.env
+.env.*
+!.env.example
