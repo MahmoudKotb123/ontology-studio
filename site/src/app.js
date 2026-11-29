@@ -90,6 +90,57 @@ const ACTION_HELP = {
   "open-qc": ["Checks report", "Opens the structural check report for the current workspace. No reasoner is run.", "Review the blocking finding before exporting."],
   "reveal-selection": ["Show selection", "Scrolls the navigator to the selected entity and opens its details.", "Find the selected class again after scrolling the list."],
   "toggle-pin": ["Pin entity", "Adds or removes the selected entity from the Pinned list at the top of the navigator.", "Pin the classes you are actively modelling."],
+  "command": ["Command palette", "Searches every command by name. Use the arrow keys and Enter, or press Ctrl K from anywhere.", "Type 'reset' to find Reset workspace."],
+  "workspace-menu": ["Workspace menu", "Workspace-wide actions: import, new, modules, namespaces, settings, checks, reopen, revert, restore and reset.", "Open it to restore the workspace replaced by your last reset."],
+  "workspace-settings": ["Workspace settings", "Edits the title, description, base IRI, IRI pattern, graph neighbour limit and automatic checks.", "Change the IRI pattern to TERM_{n} before adding terms."],
+  "focus-search": ["Search entities", "Moves focus to the navigator search box. Press / from anywhere.", "Search 'vehicle' to find Vehicle and Electric Vehicle."],
+  "load-more-entities": ["Load next group", "Shows the next 300 matching entities in the navigator.", "Load more when a large import lists thousands of classes."],
+  "dismiss-banner": ["Dismiss", "Hides this status banner. It does not undo what the banner reports.", "Dismiss a parser warning after reading it."],
+  "layout-graph": ["Show graph", "Shows the selected entity's direct asserted relationships as a graph.", "Switch to the graph to see parents above and children below."],
+  "layout-list": ["Show relationship list", "Shows the same direct asserted relationships as a grouped, screen-reader friendly list.", "Use the list to read every relationship with its predicate."],
+  "copy": ["Copy", "Copies this value to the clipboard.", "Copy a full IRI to paste into a SPARQL query."],
+  "copy-entity-turtle": ["Copy Turtle", "Copies the selected entity's asserted outgoing statements to the clipboard as Turtle.", "Paste a class's Turtle into a review comment."],
+  "edit-label": ["Edit label", "Replaces the rdfs:label. The IRI never changes when a label changes.", "Rename 'Car' to 'Passenger car' without breaking references."],
+  "save-label": ["Save label", "Writes the new rdfs:label to the active module. Undo reverses it.", "Save 'Passenger car' as the label."],
+  "edit-definition": ["Edit definition", "Replaces the definition shown with your edit (IAO 'definition', IAO_0000115). Other definitions on the term, such as other languages, are kept.", "Define Vehicle as 'A material entity designed to transport people or goods.'"],
+  "save-definition": ["Save definition", "Replaces the edited definition in the active module. Undo reverses it.", "Save a genus-differentia definition."],
+  "add-equivalent": ["Equivalent class", "Asserts owl:equivalentClass to a named class: both have exactly the same members.", "Declare Automobile equivalent to Car."],
+  "add-disjoint": ["Disjoint class", "Asserts owl:disjointWith: nothing can be a member of both classes.", "Make Continuant disjoint with Occurrent."],
+  "add-restriction": ["Add restriction", "Adds rdfs:subClassOf an anonymous owl:Restriction (some, only, value, or qualified min, max, exactly).", "Electric Vehicle has part some Battery."],
+  "confirm-restriction": ["Add restriction", "Writes the restriction to the active module as a subclass axiom. Undo reverses it.", "Save 'has part some Battery'."],
+  "add-expression": ["Advanced expression", "Defines the class with owl:equivalentClass to a Manchester-syntax expression: necessary and sufficient conditions.", "Electric Vehicle equivalent to Vehicle and hasPart some Battery."],
+  "confirm-expression": ["Save expression", "Parses the expression and writes it as owl:equivalentClass. Parse errors are shown and nothing is written.", "Save 'ex:Vehicle and ex:hasPart some ex:Battery'."],
+  "add-super-property": ["Add parent property", "Asserts rdfs:subPropertyOf: every use of this property also implies the parent property.", "has front wheel is a sub-property of has part."],
+  "add-inverse": ["Inverse property", "Asserts owl:inverseOf: each statement with one property implies the reverse statement with the other.", "has part is the inverse of part of."],
+  "characteristics": ["Characteristics", "Sets functional, inverse functional, transitive, symmetric, asymmetric, reflexive or irreflexive typing on the property.", "Make part of transitive."],
+  "save-characteristics": ["Save characteristics", "Adds or removes the property's characteristic rdf:type statements to match the ticked boxes.", "Save part of as transitive."],
+  "add-individual-type": ["Add class assertion", "Asserts rdf:type: this individual is a member of the chosen class.", "Fleet car 1 is a Car."],
+  "add-object-fact": ["Object fact", "Asserts an object property between this individual and another individual.", "Fleet car 1 has part Battery pack 1."],
+  "add-datatype-fact": ["Datatype fact", "Adds a literal value through a datatype property, with an XSD datatype. Existing values are kept.", "Fleet car 1 has mass 1500 (xsd:decimal)."],
+  "same-as": ["Same as", "Asserts owl:sameAs: both IRIs denote the same individual.", "Fleet car 1 is the same as VIN 123."],
+  "different-from": ["Different from", "Asserts owl:differentFrom: the two IRIs denote different individuals. OWL does not assume this by default.", "Fleet car 1 is different from Fleet car 2."],
+  "confirm-relation": ["Save", "Writes this one asserted statement to the active module. Undo reverses it.", "Save Car subClassOf Vehicle."],
+  "confirm-property-chain": ["Add chain", "Writes owl:propertyChainAxiom: the listed properties in order imply this property.", "located in then part of implies located in."],
+  "confirm-change-iri": ["Preview and rewrite", "Rewrites every local statement that uses the old IRI to the new IRI. Imports are not changed.", "Replace a temporary IRI with its final stable IRI."],
+  "confirm-add-entity": ["Add entity", "Creates the entity in the active module, allocating an opaque IRI if none is entered.", "Add class Battery as TERM_000042."],
+  "confirm-add-module": ["Add module", "Creates a new editable Turtle document with its own owl:Ontology header.", "Add an 'individuals' module."],
+  "confirm-new-workspace": ["Create workspace", "Starts a new workspace. The current one is kept as the previous workspace, restorable from the Workspace menu.", "Create a workspace for a new domain."],
+  "confirm-reset-workspace": ["Reset workspace", "Downloads the optional backup, keeps the current workspace as the previous workspace, then starts empty.", "Reset after experimenting with pasted Turtle."],
+  "add-namespace": ["Add namespace", "Adds a prefix mapping for display and serialisation. Entity IRIs do not change.", "Map obo: to http://purl.obolibrary.org/obo/."],
+  "save-namespace": ["Save namespace", "Saves the prefix mapping. Duplicate prefixes, duplicate IRIs and reserved prefixes are refused.", "Save bfo: for BFO terms."],
+  "save-workspace-settings": ["Save settings", "Applies the workspace settings and autosaves.", "Save a lower graph neighbour limit."],
+  "import-paste-module": ["Add as editable module", "Parses the pasted Turtle and adds it as a new editable module in one transaction.", "Paste a draft class list to edit it."],
+  "import-paste-readonly": ["Add read-only import", "Parses the pasted Turtle and adds it as a read-only import that can be referenced but not edited.", "Paste an upstream ontology you only reference."],
+  "import-url": ["Import from URL", "Downloads and parses a public ontology URL as a read-only import. A CORS failure leaves the workspace unchanged.", "Import a release-pinned Turtle file from GitHub."],
+  "export-module": ["Active module Turtle", "Downloads the active module as deterministic Turtle.", "Export the main module for code review."],
+  "export-combined": ["Combined Turtle", "Downloads every statement currently loaded in the workspace as one Turtle file.", "Export one file for a reasoner run outside the browser."],
+  "export-branch": ["Export branch", "Downloads the selected entity with its asserted ancestry (subClassOf, subPropertyOf, equivalentClass) as Turtle.", "Export Car with Vehicle and Material Entity."],
+  "export-selected-branch": ["Selected branch + ancestry", "Downloads the selected entity with its asserted ancestry as Turtle.", "Share one class and its parents."],
+  "reopen": ["Reopen workspace ZIP", "Restores a workspace from an exported ZIP. The current workspace is kept as the previous workspace.", "Move a workspace to another browser."],
+  "recover": ["Revert to session start", "Replaces the workspace with the copy taken when this tab opened. The current workspace is kept as the previous workspace.", "Revert after an experiment that went wrong."],
+  "confirm-recover": ["Revert", "Applies the session-start copy. Restore previous workspace swaps back.", "Revert, then restore if you change your mind."],
+  "confirm-waive": ["Record waiver", "Records a dated reason that lets export proceed past this blocking finding. The finding is not fixed.", "Waive a known upstream issue for this release."],
+  "confirm-remove-prefix": ["Remove namespace", "Removes only the prefix alias. Terms display as full IRIs; Undo restores the mapping.", "Remove an unused ex2: mapping."],
 };
 
 let state = {
@@ -145,12 +196,65 @@ const debounce = (fn, wait) => {
   };
 };
 
+// A modal <dialog> sits in the browser top layer, above any z-index, so floating overlays
+// (tooltip, toasts) must live inside the open dialog to be visible; they return to <body> on close.
+function overlayHost() {
+  const modal = byId("modal");
+  return modal?.open ? modal : document.body;
+}
+
+function adoptOverlay(element) {
+  const host = overlayHost();
+  if (host && element && element.parentElement !== host) host.appendChild(element);
+}
+
+// Network imports can take seconds; show progress in the open dialog and block double-submits meanwhile.
+async function withBusy(message, task) {
+  const modal = byId("modal");
+  const buttons = [...modal.querySelectorAll("button")].filter((button) => !button.disabled);
+  buttons.forEach((button) => { button.disabled = true; });
+  modal.setAttribute("aria-busy", "true");
+  byId("modal-error")?.remove();
+  const status = document.createElement("div");
+  status.id = "modal-busy";
+  status.className = "callout busy";
+  status.setAttribute("role", "status");
+  status.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${esc(message)}</span>`;
+  if (modal.open) byId("modal-body").prepend(status);
+  try {
+    return await task();
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+    modal.removeAttribute("aria-busy");
+    status.remove();
+  }
+}
+
 function showToast(message, kind = "") {
+  const toasts = byId("toasts");
+  adoptOverlay(toasts);
   const box = document.createElement("div");
   box.className = `toast ${kind}`;
-  box.textContent = message;
-  byId("toasts").appendChild(box);
-  setTimeout(() => box.remove(), 4500);
+  if (kind === "error") box.setAttribute("role", "alert");
+  const text = document.createElement("span");
+  text.textContent = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Dismiss notification");
+  close.textContent = "×";
+  close.addEventListener("click", () => box.remove());
+  box.appendChild(text);
+  box.appendChild(close);
+  toasts.appendChild(box);
+  if (kind === "error") return;
+  let timer = setTimeout(() => box.remove(), 6000);
+  const pause = () => clearTimeout(timer);
+  const resume = () => { clearTimeout(timer); timer = setTimeout(() => box.remove(), 3000); };
+  box.addEventListener("mouseenter", pause);
+  box.addEventListener("mouseleave", resume);
+  box.addEventListener("focusin", pause);
+  box.addEventListener("focusout", resume);
 }
 
 function setBanner(message, kind = "info") {
@@ -174,6 +278,9 @@ function downloadBlob(blob, filename) {
 function openModal(title, body, actions = "") {
   byId("modal-title").textContent = title;
   byId("modal-body").innerHTML = body;
+  associateLabels(byId("modal-body"));
+  // Inside the method="dialog" form an untyped button submits and closes the dialog; body buttons never should.
+  byId("modal-body").querySelectorAll?.("button:not([type])").forEach((button) => { button.type = "button"; });
   byId("modal-actions").innerHTML = actions
     || '<button value="cancel">Close</button>';
   const dialog = byId("modal");
@@ -182,6 +289,18 @@ function openModal(title, body, actions = "") {
   } else {
     dialog.setAttribute("open", "");
   }
+}
+
+// Dialog forms are written as "<label>Name</label><input>" pairs; give every such control an accessible name.
+function associateLabels(root) {
+  if (!root?.querySelectorAll) return;
+  root.querySelectorAll(".form-grid > label").forEach((label, index) => {
+    if (label.htmlFor || label.querySelector("input,select,textarea")) return;
+    const control = label.nextElementSibling;
+    if (!control?.matches("input,select,textarea")) return;
+    if (!control.id) control.id = `modal-field-${control.name || "control"}-${index}`;
+    label.htmlFor = control.id;
+  });
 }
 
 function closeModal() {
@@ -206,10 +325,7 @@ function showHelp(key, x, y, context = {}) {
     "The command acts on the active workspace or selected entity.",
   ];
   const tip = byId("tooltip");
-  // A modal <dialog> sits in the browser top layer, above any z-index; host the tooltip inside it while open.
-  const modal = byId("modal");
-  const host = modal?.open ? modal : document.body;
-  if (host && tip.parentElement !== host) host.appendChild(tip);
+  adoptOverlay(tip);
   const example = context.subject && key === "add-parent"
     ? `${curie(context.subject)} is a subclass of <candidate>.`
     : item[2];
@@ -750,7 +866,6 @@ function idbSet(key, value) {
 async function persistProject() {
   if (!state.project || !state.db) return;
   await idbSet("workspace", serializableProject());
-  await idbSet("recovery", { project: serializableProject(), savedAt: new Date().toISOString() });
   await idbSet("search-index", [...state.indexes.entities.values()].map((entity) => ({
     iri: entity.iri,
     label: entity.label,
@@ -1132,13 +1247,15 @@ async function setPropertyCharacteristic(property, characteristic, enabled) {
   await commitQuads(module, quads, `${enabled ? "add" : "remove"} ${localName(characteristic)}`);
 }
 
-async function setEntityAnnotation(subject, predicate, value, language = "en") {
+async function setEntityAnnotation(subject, predicate, value, language = "en", replaces = "") {
   const module = activeModule();
   const quads = getLocalQuads(module);
-  if (predicate === RDFS_LABEL) {
-    for (let index = quads.length - 1; index >= 0; index -= 1) {
-      if (quads[index].subject.value === subject && quads[index].predicate.value === RDFS_LABEL) quads.splice(index, 1);
-    }
+  // Labels are single-valued here. Other annotations replace only the value being edited, so
+  // sibling values (another language, a second definition) are never dropped silently.
+  for (let index = quads.length - 1; index >= 0; index -= 1) {
+    const quad = quads[index];
+    if (quad.subject.value !== subject || quad.predicate.value !== predicate) continue;
+    if (predicate === RDFS_LABEL || (replaces && quad.object.termType === "Literal" && quad.object.value === replaces)) quads.splice(index, 1);
   }
   quads.push(N3.DataFactory.quad(
     N3.DataFactory.namedNode(subject),
@@ -1680,13 +1797,24 @@ function detectPropertyChainRanges(quads, findings) {
 }
 
 function waiveFinding(item) {
-  const reason = prompt("Record a reason for waiving this finding:", "Reviewed for this export");
-  if (reason === null || !reason.trim()) return;
-  state.project.waivers.push({ findingId: item.id, reason: reason.trim(), at: new Date().toISOString() });
+  openModal("Waive finding", `
+    <div class="callout warn"><b>${esc(item.ruleId)}</b> · ${esc(item.message)}<br>A waiver lets export proceed past this blocking finding. The finding itself is not fixed.</div>
+    <div class="form-grid">
+      <label>Reason</label><textarea name="reason" required>Reviewed for this export</textarea>
+      <span class="field-help">Stored with today's date in this workspace's waivers.</span>
+    </div>`,
+    `<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-waive" data-finding="${esc(item.id)}">Record waiver</button>`);
+}
+
+function confirmWaiver(findingId) {
+  const reason = formValue("reason").trim();
+  if (!reason) throw new Error("Enter a reason before recording the waiver.");
+  state.project.waivers.push({ findingId, reason, at: new Date().toISOString() });
   state.qc = null;
   setDirty();
   runQualityChecks();
   render();
+  openQc();
 }
 
 /* ── Import transaction ───────────────────────────────────────────────────── */
@@ -1764,10 +1892,12 @@ async function importPreset(id) {
   const preset = PRESETS.find((item) => item.id === id);
   if (!preset) return;
   try {
-    const response = await fetch(preset.url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-    const text = await response.text();
-    await importSources([{ ...preset, name: `${preset.name}-${preset.release}.ttl`, text }]);
+    await withBusy(`Downloading and parsing ${preset.name} ${preset.release}… Large releases can take a while.`, async () => {
+      const response = await fetch(preset.url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      const text = await response.text();
+      await importSources([{ ...preset, name: `${preset.name}-${preset.release}.ttl`, text }]);
+    });
     closeModal();
   } catch (error) {
     openModal(`Import ${preset.name}`, `
@@ -2760,12 +2890,14 @@ function openWorkspaceMenu() {
   openModal("Workspace", `
     <div class="stack">
       <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(state.project.baseIRI)}</span></div>
+      <button data-act="import">Import ontology sources…</button>
+      <button data-act="new-workspace">New workspace…</button>
       <button data-act="add-module">Add module</button>
       <button data-act="namespaces">Manage namespaces</button>
       <button data-act="workspace-settings">Workspace settings</button>
       <button data-act="run-checks">Run structural checks</button>
       <button data-act="reopen">Reopen exported workspace ZIP</button>
-      <button data-act="recover">Recover last valid autosave</button>
+      <button data-act="recover">Revert to session start${state.sessionStartedAt ? ` · tab opened ${esc(new Date(state.sessionStartedAt).toLocaleTimeString())}` : ""}</button>
       <button data-act="restore-previous" ${previous ? "" : "disabled"}>Restore previous workspace${previous ? ` · "${esc(previous.title)}", ${esc(new Date(previous.savedAt).toLocaleString())}` : " · none stored"}</button>
       <button class="danger" data-act="reset-workspace">Reset workspace…</button>
     </div>`,
@@ -2921,9 +3053,9 @@ function openCharacteristics() {
 
 function openImport() {
   openModal("Import ontology sources", `
-    <section><h3>Local Turtle</h3><div class="drop-zone" id="drop-zone">Drop one or more <code>.ttl</code> or <code>.turtle</code> files here.<br><input type="file" id="import-files" accept=".ttl,.turtle,text/turtle" multiple></div></section>
-    <section style="margin-top:18px"><h3>Paste Turtle</h3><textarea name="paste" style="width:100%;min-height:140px"></textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
-    <section style="margin-top:18px"><h3>Public URL</h3><div class="navigator-row"><input name="url" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
+    <section><h3>Local Turtle</h3><div class="drop-zone" id="drop-zone">Drop one or more <code>.ttl</code> or <code>.turtle</code> files here.<br><input type="file" id="import-files" accept=".ttl,.turtle,text/turtle" multiple aria-label="Choose Turtle files to import"></div></section>
+    <section style="margin-top:18px"><h3 id="import-paste-heading">Paste Turtle</h3><textarea name="paste" aria-labelledby="import-paste-heading" style="width:100%;min-height:140px"></textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
+    <section style="margin-top:18px"><h3 id="import-url-heading">Public URL</h3><div class="navigator-row"><input name="url" type="url" aria-labelledby="import-url-heading" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
     <section style="margin-top:18px"><h3>Curated release-pinned presets</h3><div class="preset-grid">${PRESETS.map((preset) => `<article class="preset-card"><h3>${esc(preset.name)}</h3><p>${esc(preset.release)} · verified 2026-11-29</p><button data-preset="${esc(preset.id)}">Import preset</button></article>`).join("")}</div></section>
     <div class="callout warn">Imports are read-only and committed as one transaction. A parse, dependency or unsupported-blank-node failure leaves the prior workspace unchanged.</div>`,
     '<button value="cancel">Close</button>');
@@ -2973,6 +3105,10 @@ function openCommandPalette() {
     ["Change theme", "theme", ""],
     ["Manage namespaces", "namespaces", ""],
     ["Add module", "add-module", ""],
+    ["Workspace menu", "workspace-menu", ""],
+    ["Workspace settings", "workspace-settings", ""],
+    ["Reopen exported workspace ZIP", "reopen", ""],
+    ["Revert to session start", "recover", ""],
     ["New workspace", "new-workspace", ""],
     ["Reset workspace", "reset-workspace", ""],
     ["Restore previous workspace", "restore-previous", ""],
@@ -3020,7 +3156,7 @@ async function performAction(action, target) {
       case "edit-definition": {
         const existing = outgoingValues(state.selected, IAO_DEF)[0]?.value || "";
         openModal("Edit definition", `<div class="form-grid"><label>Definition</label><textarea name="definition">${esc(existing)}</textarea></div>`,
-          '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-definition">Save definition</button>');
+          `<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-definition" data-replaces="${esc(existing)}">Save definition</button>`);
         break;
       }
       case "add-parent":
@@ -3093,7 +3229,7 @@ async function performAction(action, target) {
         await addEntity({ kind: formValue("kind"), label: formValue("label").trim(), iri: formValue("iri").trim(), definition: formValue("definition").trim() });
         closeModal(); break;
       case "save-label": await setEntityAnnotation(state.selected, RDFS_LABEL, formValue("label")); closeModal(); break;
-      case "save-definition": await setEntityAnnotation(state.selected, IAO_DEF, formValue("definition")); closeModal(); break;
+      case "save-definition": await setEntityAnnotation(state.selected, IAO_DEF, formValue("definition"), "en", target.dataset.replaces || ""); closeModal(); break;
       case "confirm-relation": await submitRelation(target); closeModal(); break;
       case "confirm-restriction":
         await addRestriction(state.selected, formValue("property"), formValue("operator"), formValue("filler"), formValue("cardinality"));
@@ -3139,9 +3275,11 @@ async function performAction(action, target) {
       case "import-url": {
         const url = formValue("url").trim();
         if (!url) throw new Error("Enter a public URL.");
-        const response = await fetch(url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
-        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-        await importSources([{ name: url.split("/").pop() || "import.ttl", text: await response.text(), url }]);
+        await withBusy(`Downloading and parsing ${url}…`, async () => {
+          const response = await fetch(url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
+          if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+          await importSources([{ name: url.split("/").pop() || "import.ttl", text: await response.text(), url }]);
+        });
         closeModal(); break;
       }
       case "export-workspace": await exportWorkspaceZip(); break;
@@ -3156,10 +3294,22 @@ async function performAction(action, target) {
       }
       case "recover": {
         const recovery = await idbGet("recovery");
-        if (!recovery?.project) throw new Error("No recovery snapshot is available.");
-        if (!confirm(`Restore autosave from ${new Date(recovery.savedAt).toLocaleString()}? Current unsaved changes will be replaced.`)) return;
-        await replaceProject(recovery.project, "recovered the last autosave"); closeModal(); break;
+        if (!recovery?.project) throw new Error("No session-start snapshot is available.");
+        openModal("Revert to session start", `
+          <div class="callout warn">Replaces the current workspace with the copy taken when this tab opened, at ${esc(new Date(recovery.savedAt).toLocaleString())}.</div>
+          <p>Edits made since then are not lost: the current workspace becomes the <b>previous workspace</b>, restorable from the Workspace menu.</p>`,
+          '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-recover">Revert</button>');
+        break;
       }
+      case "confirm-recover": {
+        const recovery = await idbGet("recovery");
+        if (!recovery?.project) throw new Error("No session-start snapshot is available.");
+        await replaceProject(recovery.project, "reverted to session start"); closeModal();
+        showToast("Reverted to the session-start copy. The replaced workspace can be restored from the Workspace menu.");
+        break;
+      }
+      case "confirm-waive": confirmWaiver(target.dataset.finding); break;
+      case "confirm-remove-prefix": removePrefix(target.dataset.prefix); break;
       default:
         break;
     }
@@ -3213,21 +3363,40 @@ function handlePrefixClick(target) {
     const message = used
       ? `Remove ${remove}:? ${curie(iri)} terms will display as full IRIs, but their identities will not change.`
       : `Remove unused prefix ${remove}:?`;
-    if (confirm(message)) {
-      applyMutation("remove namespace mapping", () => {
-        delete state.project.prefixes[remove];
-        for (const module of state.project.modules) delete module.prefixes[remove];
-      });
-      openNamespaces();
-    }
+    openModal("Remove namespace mapping", `<div class="callout warn">${esc(message)}</div><p class="muted">${esc(remove)}: → <code>${esc(iri)}</code>. This can be undone with Undo.</p>`,
+      `<button type="button" data-act="namespaces">Cancel</button><button type="button" class="primary danger-fill" data-act="confirm-remove-prefix" data-prefix="${esc(remove)}">Remove ${esc(remove)}:</button>`);
     return true;
   }
   return false;
 }
 
+function removePrefix(remove) {
+  applyMutation("remove namespace mapping", () => {
+    delete state.project.prefixes[remove];
+    for (const module of state.project.modules) delete module.prefixes[remove];
+  });
+  openNamespaces();
+}
+
 function reportError(error) {
   console.error(error);
-  showToast(error?.message || String(error), "error");
+  const message = error?.message || String(error);
+  const modal = byId("modal");
+  // Inside an open dialog the error belongs next to the fields that caused it, announced once.
+  if (modal?.open && byId("modal-body")) {
+    let slot = byId("modal-error");
+    if (!slot) {
+      slot = document.createElement("div");
+      slot.id = "modal-error";
+      slot.className = "callout error";
+      slot.setAttribute("role", "alert");
+      byId("modal-body").prepend(slot);
+    }
+    slot.textContent = message;
+    slot.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  showToast(message, "error");
 }
 
 /* ── Initialization ───────────────────────────────────────────────────────── */
@@ -3244,6 +3413,8 @@ async function init() {
     loadAllStores();
     const previous = await idbGet("previous-workspace");
     if (previous?.project) state.previousWorkspace = { title: previous.project.title, savedAt: previous.savedAt, reason: previous.reason };
+    state.sessionStartedAt = new Date().toISOString();
+    await idbSet("recovery", { project: serializableProject(), savedAt: state.sessionStartedAt });
     const lastSelection = localStorage.getItem("ontology-studio:last-selection");
     if (lastSelection && state.indexes.entities.has(lastSelection)) state.selected = lastSelection;
     bindEvents();
@@ -3260,6 +3431,19 @@ function bindEvents() {
   bindGraphInteractions();
   bindPanelResizing();
   applyTheme(localStorage.getItem("ontology-studio:theme") || "system");
+  byId("modal").addEventListener("close", () => {
+    hideHelp();
+    if (document.body) ["toasts", "tooltip"].forEach((id) => document.body.appendChild(byId(id)));
+  });
+  byId("entity-list").addEventListener("keydown", (event) => {
+    const rows = [...byId("entity-list").querySelectorAll(".entity-row")];
+    const index = rows.indexOf(document.activeElement);
+    if (index < 0) return;
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    rows[Math.max(0, Math.min(rows.length - 1, next))].focus();
+  });
   document.addEventListener("click", async (event) => {
     const tab = event.target.closest("[data-view]");
     if (tab) {

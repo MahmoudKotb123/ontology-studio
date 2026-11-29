@@ -65,6 +65,7 @@ try {
     "nextIri",
     "createZip",
     "readZip",
+    "setEntityAnnotation",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
@@ -142,6 +143,19 @@ ex:p a owl:ObjectProperty .
 `;
   const onlyQc = app.runQualityChecks();
   a.ok("QC detects bare only without existence", onlyQc.findings.some((item) => item.ruleId === "bare-only"));
+
+  const IAO_DEFINITION = "http://purl.obolibrary.org/obo/IAO_0000115";
+  app.state.project.modules[0].text = `@prefix ex: <https://example.org/ontology/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix obo: <http://purl.obolibrary.org/obo/> .
+ex:C a owl:Class ; obo:IAO_0000115 "Old definition"@en, "Ancienne definition"@fr .
+`;
+  await app.setEntityAnnotation("https://example.org/ontology/C", IAO_DEFINITION, "New definition", "en", "Old definition");
+  const definitions = app.parseTurtle(app.state.project.modules[0].text, "https://example.org/ontology/").quads
+    .filter((quad) => quad.subject.value === "https://example.org/ontology/C" && quad.predicate.value === IAO_DEFINITION)
+    .map((quad) => quad.object.value)
+    .sort();
+  a.eq("editing a definition replaces the edited value and keeps other definitions", definitions, ["Ancienne definition", "New definition"]);
 
   const zip = await app.createZip([
     { name: "ontology-project.json", text: '{"schemaVersion":1}' },

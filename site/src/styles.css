@@ -410,7 +410,13 @@ dialog::backdrop{background:rgba(10,14,22,.5);backdrop-filter:blur(3px)}
 
 /* Floating feedback */
 .toasts{position:fixed;right:18px;bottom:calc(var(--footer-h) + 14px);width:min(400px,calc(100vw - 36px));display:grid;gap:8px;z-index:100}
-.toast{padding:11px 14px;background:var(--ink);color:var(--panel);border-radius:var(--r-lg);box-shadow:var(--shadow);font-weight:500}
+.toast{display:flex;align-items:flex-start;gap:10px;padding:11px 8px 11px 14px;background:var(--ink);color:var(--panel);border-radius:var(--r-lg);box-shadow:var(--shadow);font-weight:500}
+.toast>span{flex:1;padding-top:2px}
+.toast-close{min-height:26px;width:26px;padding:0;border:0;border-radius:6px;background:transparent;box-shadow:none;color:inherit;font-size:17px;line-height:1;opacity:.8;flex:none}
+.toast-close:hover:not(:disabled){background:color-mix(in srgb,currentColor 18%,transparent);color:inherit;opacity:1}
+.callout.busy{display:flex;align-items:center;gap:10px;border-color:color-mix(in srgb,var(--accent) 35%,var(--line));background:var(--accent-soft);color:var(--accent)}
+.spinner{width:16px;height:16px;flex:none;border-radius:50%;border:2.5px solid color-mix(in srgb,currentColor 25%,transparent);border-top-color:currentColor}
+@media (prefers-reduced-motion:no-preference){.spinner{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}}
 .toast.error{background:var(--danger);color:#fff}
 .tooltip{
   position:fixed;z-index:150;max-width:320px;background:var(--ink);color:var(--panel);padding:10px 12px;
@@ -443,7 +449,7 @@ dialog::backdrop{background:rgba(10,14,22,.5);backdrop-filter:blur(3px)}
   .workspace-controls{border-left:0;padding-left:0;margin-left:0}
   .mode-tabs{order:3;width:100%;justify-content:stretch}
   .mode-tabs button{flex:1}
-  .workspace-controls .ghost,.global-actions .ghost,.divider{display:none}
+  .workspace-controls [data-act="new-workspace"],.workspace-controls [data-act="reset-workspace"],.global-actions .ghost,.divider{display:none}
   .studio{grid-template-columns:1fr}
   .navigator{max-height:260px;border-right:0;border-bottom:1px solid var(--line)}
   .canvas-shell{min-height:520px}
