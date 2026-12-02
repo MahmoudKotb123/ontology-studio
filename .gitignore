@@ -7,3 +7,4 @@ tests/performance-*.json
 .env
 .env.*
 !.env.example
+supabase/.temp/

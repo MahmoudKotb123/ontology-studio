@@ -2,7 +2,9 @@
 
 Ontology Studio is a local-first OWL 2 DL editor designed for static browser hosting, including
 GitHub Pages. It
-keeps workspace state in IndexedDB and supports multi-module Turtle workspaces without a backend.
+keeps workspace state in IndexedDB and can save explicit, revision-checked cloud checkpoints to
+Supabase. GitHub authentication restricts the deployed application to the configured account while
+Supabase RLS independently protects database rows.
 
 The project code is licensed under the [MIT License](LICENSE).
 
@@ -13,6 +15,7 @@ site/                         Deployable application; the only folder uploaded t
   index.html
   src/                        App, styles and Web Worker source
   vendor/                     Vendored runtime dependency
+supabase/migrations/          One-owner database schema and RLS migration
 tests/                        VM tests, mutation check and performance probe
 fixtures/                     Ontology fixtures used by tests
 docs/                         Product and implementation plan
@@ -38,6 +41,7 @@ recommended path because Web Workers and some browser security capabilities are 
 - Read-only imports and clearly attributed local/imported entities.
 - Structural QC with stable finding IDs, repair guidance and reasoned waivers.
 - Undo/redo, IndexedDB autosave, recovery, deterministic Turtle serialization and ZIP reopen.
+- GitHub-only application access, manual Supabase save/open/delete, and three retained cloud checkpoints.
 - Recoverable workspace reset with an optional backup ZIP; New, Reset, Reopen and Revert to session
   start keep the replaced workspace restorable from the Workspace menu.
 - Module, combined, selected-branch and whole-workspace exports.
@@ -51,7 +55,8 @@ recommended path because Web Workers and some browser security capabilities are 
 ## Important limits
 
 - No DL reasoner runs in the browser. QC explicitly says `No reasoner was run`.
-- No SHACL authoring, collaboration, backend, authentication or repository write integration.
+- No SHACL authoring, collaboration, custom application server or repository write integration.
+- Cloud checkpoints are explicit rather than continuous background synchronization.
 - URL imports are tried directly. A CORS failure leaves the workspace unchanged and offers local
   download/import instead of routing content through an untrusted proxy.
 - Anonymous ABox individuals and unsupported blank-node patterns are blocking findings.
@@ -97,19 +102,24 @@ The downsides are:
 - The complete repository and commit history become downloadable by anyone.
 - A later secret, personal detail or internal-only note cannot be reliably reclaimed from existing
   forks and clones.
-- Pages serves the complete static site without authentication; restricting the application page
-  is not possible from the client alone.
+- Pages serves static assets without infrastructure authentication. Client-side gating is a UX
+  boundary, while Supabase Auth and RLS protect cloud data.
 - The tests, plan and development documentation become public along with the deployed app.
 - Future contributors can copy, fork and redistribute project code under the MIT License.
 - N3.js remains governed by its own MIT notice in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Public visibility does not upload the user's ontology workspaces: the app stores them in the
-browser's IndexedDB. Ontology data leaves the browser only through an explicit export, import or
-manual sharing action. This is a useful separation, but every future static asset added to the site
-must still pass the disclosure gate before publication.
+The public site and source remain accessible, but editing and cloud data are restricted by Supabase
+Auth and RLS. The app stores current work in the browser's IndexedDB; ontology data leaves the
+browser only through an explicit export, import, manual cloud save or sharing action. Every future
+static asset added to the site must still pass the disclosure gate before publication.
 
 ## Data
 
-Nothing is sent to a server by the application. Workspace state is local to the browser origin;
-use ZIP export for portable backup or transfer. Imported ontology contents are cached in the
-workspace and remain separate from editable modules.
+IndexedDB is the immediate autosave store for the browser origin. Supabase stores only workspaces
+that the allowlisted user explicitly saves through the Cloud menu. A save stores the current
+workspace snapshot and retains up to three earlier revisions. Use ZIP export for portable backup
+or transfer. Imported ontology contents are cached in workspace snapshots and remain separate
+from editable modules.
+
+See [docs/SUPABASE.md](docs/SUPABASE.md) for the dashboard URL configuration, SQL migration and
+free-tier operating model.

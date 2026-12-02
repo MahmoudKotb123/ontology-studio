@@ -26,6 +26,8 @@ const a = makeAsserts("ontology-studio");
 const productBytes = [
   "site/index.html",
   "site/src/styles.css",
+  "site/src/supabase-config.js",
+  "site/src/cloud.js",
   "site/src/app.js",
   "site/src/worker.js",
   "site/vendor/n3.min.js",

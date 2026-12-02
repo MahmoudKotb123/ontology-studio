@@ -86,6 +86,11 @@ const ACTION_HELP = {
   "expand": ["Expand neighbourhood", "Shows more direct relationships than the default neighbour limit.", "Expand a class with many children to see all of them."],
   "reset-workspace": ["Reset workspace", "Starts again from an empty workspace after confirmation. Offers a backup ZIP first and keeps the old workspace restorable from the Workspace menu.", "Reset after experimenting with a pasted ontology."],
   "restore-previous": ["Restore previous workspace", "Swaps back the workspace replaced by the last New, Reset, Reopen or Recover. The current one becomes the previous workspace, so this is reversible.", "Undo an accidental reset."],
+  "cloud-menu": ["Cloud workspace", "Opens Supabase cloud save, restore, checkpoint and sign-out actions for the allowlisted GitHub account.", "Save a workspace before continuing from another computer."],
+  "cloud-save": ["Save to cloud", "Creates a Supabase cloud copy or a new bounded revision after a successful local save.", "Save a recoverable checkpoint of the current ontology."],
+  "cloud-open-list": ["Open cloud workspace", "Lists only workspaces owned by the authenticated allowlisted GitHub account.", "Continue a workspace from another device."],
+  "cloud-history": ["Cloud checkpoints", "Lists the three most recent previous Supabase cloud saves for this workspace.", "Restore a checkpoint made before a large edit."],
+  "cloud-signout": ["Sign out", "Ends the Supabase session and locks the application interface.", "Lock Ontology Studio on a shared computer."],
   "theme": ["Theme", "Cycles between following the system setting, light and dark. The choice is remembered in this browser.", "Use dark mode for long modelling sessions."],
   "open-qc": ["Checks report", "Opens the structural check report for the current workspace. No reasoner is run.", "Review the blocking finding before exporting."],
   "reveal-selection": ["Show selection", "Scrolls the navigator to the selected entity and opens its details.", "Find the selected class again after scrolling the list."],
@@ -164,6 +169,9 @@ let state = {
   saveTimer: null,
   worker: null,
   db: null,
+  cloudUser: null,
+  cloudRevision: null,
+  cloudDirty: false,
   qc: null,
   commands: [],
 };
@@ -655,8 +663,10 @@ function snapshotProject() {
 
 function setDirty() {
   state.dirty = true;
+  state.cloudDirty = true;
   state.project.updatedAt = new Date().toISOString();
   byId("save-state").textContent = "Unsaved · autosaving…";
+  renderCloudStatus();
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(() => persistProject().catch(reportError), 350);
 }
@@ -2065,7 +2075,7 @@ function workspaceZipEntries(qc) {
 
 // Every whole-workspace replacement keeps the outgoing workspace as a restorable "previous workspace",
 // which autosave never overwrites, so New, Reset, Reopen and Recover are each one step reversible.
-async function replaceProject(next, reason) {
+async function replaceProject(next, reason, cloudRevision = null, cloudDirty = cloudRevision === null) {
   const outgoing = state.project ? serializableProject() : null;
   const previous = state.project;
   try {
@@ -2083,6 +2093,17 @@ async function replaceProject(next, reason) {
   }
   state.undo = [];
   state.redo = [];
+  state.cloudRevision = cloudRevision;
+  state.cloudDirty = cloudDirty;
+  if (state.db) {
+    await idbSet("cloud-state", cloudRevision === null
+      ? null
+      : {
+          workspaceId: state.project.id,
+          revision: cloudRevision,
+          projectUpdatedAt: cloudDirty ? null : state.project.updatedAt,
+        });
+  }
   state.selected = null;
   state.qc = null;
   state.graph = null;
@@ -2195,6 +2216,7 @@ function renderStatus() {
   byId("workspace-menu").title = state.project.title;
   byId("save-state").textContent = state.dirty ? "Unsaved · autosaving…" : "Saved locally";
   byId("save-state").setAttribute("data-state", state.dirty ? "pending" : "ok");
+  renderCloudStatus();
   byId("selection-state").textContent = state.selected ? curie(state.selected) : "No selection";
   const qc = state.qc;
   byId("qc-state").textContent = qc
@@ -2209,6 +2231,25 @@ function renderStatus() {
   const redo = document.querySelector('[data-act="redo"]');
   if (undo) undo.disabled = state.undo.length === 0;
   if (redo) redo.disabled = state.redo.length === 0;
+}
+
+function renderCloudStatus() {
+  const target = byId("cloud-state");
+  if (!target) return;
+  if (!state.cloudUser) {
+    target.textContent = "Cloud locked";
+    target.setAttribute("data-state", "idle");
+    return;
+  }
+  if (state.cloudRevision === null) {
+    target.textContent = "Not saved to cloud";
+    target.setAttribute("data-state", "idle");
+    return;
+  }
+  target.textContent = state.cloudDirty
+    ? `Cloud checkpoint behind · revision ${state.cloudRevision}`
+    : `Cloud saved · revision ${state.cloudRevision}`;
+  target.setAttribute("data-state", state.cloudDirty ? "pending" : "ok");
 }
 
 function renderNavigator() {
@@ -2890,6 +2931,7 @@ function openWorkspaceMenu() {
   openModal("Workspace", `
     <div class="stack">
       <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(state.project.baseIRI)}</span></div>
+      <button class="primary" data-act="cloud-menu">Cloud workspace…</button>
       <button data-act="import">Import ontology sources…</button>
       <button data-act="new-workspace">New workspace…</button>
       <button data-act="add-module">Add module</button>
@@ -2902,6 +2944,118 @@ function openWorkspaceMenu() {
       <button class="danger" data-act="reset-workspace">Reset workspace…</button>
     </div>`,
     '<button value="cancel">Close</button>');
+}
+
+function cloudRepository() {
+  if (!window.OntologyCloud) throw new Error("Supabase client is unavailable. Reload the page or verify the deployed vendor files.");
+  return window.OntologyCloud;
+}
+
+function openCloudMenu() {
+  const revision = state.cloudRevision === null ? "not saved yet" : `revision ${state.cloudRevision}`;
+  openModal("Cloud workspace", `
+    <div class="stack">
+      <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(revision)} · signed in as MahmoudKotb123</span></div>
+      <button class="primary" data-act="cloud-save">Save cloud checkpoint</button>
+      <button data-act="cloud-open-list">Open a cloud workspace…</button>
+      <button data-act="cloud-history" ${state.cloudRevision === null ? "disabled" : ""}>Open a previous checkpoint…</button>
+      <button class="danger" data-act="cloud-signout">Sign out and lock app</button>
+    </div>
+    <p class="muted">Local IndexedDB autosave remains active. Cloud checkpoints are manual and the three newest previous revisions are retained.</p>`,
+    '<button value="cancel">Close</button>');
+}
+
+async function saveWorkspaceToCloud() {
+  await persistProject();
+  const rows = await cloudRepository().listWorkspaces();
+  const remote = rows.find((row) => row.id === state.project.id);
+  if (remote && state.cloudRevision === null) {
+    throw new Error("This workspace already exists in Supabase. Open the cloud copy before saving so local and cloud revisions stay explicit.");
+  }
+  if (!remote && state.cloudRevision !== null) {
+    throw new Error("The cloud workspace no longer exists. Open or create a fresh cloud workspace before saving.");
+  }
+
+  const saved = await cloudRepository().saveWorkspace(serializableProject(), state.cloudRevision);
+  state.cloudRevision = saved.revision;
+  state.cloudDirty = false;
+  await idbSet("cloud-state", {
+    workspaceId: state.project.id,
+    revision: saved.revision,
+    projectUpdatedAt: state.project.updatedAt,
+  });
+  renderStatus();
+  closeModal();
+  showToast(`Cloud checkpoint saved at revision ${saved.revision}.`);
+}
+
+async function openCloudWorkspaceList() {
+  const rows = await cloudRepository().listWorkspaces();
+  const items = rows.map((row) => `
+    <div class="relation-row" style="grid-template-columns:minmax(0,1fr) auto">
+      <div><b>${esc(row.title)}</b><br><span class="muted">Revision ${row.revision} · ${esc(new Date(row.updated_at).toLocaleString())}</span></div>
+      <span class="button-row">
+        <button class="small primary" data-act="cloud-open" data-workspace="${esc(row.id)}">Open</button>
+        <button class="small danger" data-act="cloud-delete-confirm" data-workspace="${esc(row.id)}">Delete</button>
+      </span>
+    </div>`).join("");
+  openModal("Open cloud workspace", rows.length
+    ? `<div class="relation-group">${items}</div>`
+    : '<div class="empty-state"><p>No cloud workspaces have been saved yet.</p></div>',
+  '<button value="cancel">Close</button>');
+}
+
+async function openCloudWorkspace(id) {
+  const row = await cloudRepository().loadWorkspace(id);
+  if (row.schema_version !== SCHEMA_VERSION || row.data?.schemaVersion !== SCHEMA_VERSION) {
+    throw new Error(`Unsupported cloud workspace schema ${row.schema_version}.`);
+  }
+  await replaceProject(row.data, "opened a Supabase workspace", row.revision, false);
+  closeModal();
+  showToast(`Opened "${row.title}" from Supabase.`);
+}
+
+async function openCloudHistory() {
+  if (!state.project || state.cloudRevision === null) throw new Error("Save this workspace to Supabase before opening checkpoints.");
+  const rows = await cloudRepository().listCheckpoints(state.project.id);
+  const items = rows.map((row) => `
+    <div class="relation-row" style="grid-template-columns:minmax(0,1fr) auto">
+      <div><b>Revision ${row.revision}</b><br><span class="muted">${esc(new Date(row.created_at).toLocaleString())} · ${esc(row.title)}</span></div>
+      <button class="small" data-act="cloud-open-checkpoint" data-revision="${row.revision}">Restore locally</button>
+    </div>`).join("");
+  openModal("Cloud checkpoints", rows.length
+    ? `<div class="callout">Restoring a checkpoint replaces the local workspace and preserves the outgoing workspace through the existing previous-workspace recovery.</div><div class="relation-group">${items}</div>`
+    : '<div class="empty-state"><p>No previous checkpoints exist yet.</p></div>',
+  '<button value="cancel">Close</button>');
+}
+
+async function openCloudCheckpoint(revision) {
+  const current = await cloudRepository().loadWorkspace(state.project.id);
+  const checkpoint = await cloudRepository().loadCheckpoint(state.project.id, Number(revision));
+  if (checkpoint.schema_version !== SCHEMA_VERSION || checkpoint.data?.schemaVersion !== SCHEMA_VERSION) {
+    throw new Error(`Unsupported cloud checkpoint schema ${checkpoint.schema_version}.`);
+  }
+  await replaceProject(checkpoint.data, `restored Supabase checkpoint ${revision}`, current.revision, true);
+  closeModal();
+  showToast(`Restored cloud revision ${revision} locally. Save a new checkpoint to publish it to Supabase.`);
+}
+
+function confirmCloudDelete(id) {
+  openModal("Delete cloud workspace", `
+    <div class="callout warn">This deletes the selected Supabase workspace and its retained checkpoints. Your local IndexedDB workspace is not deleted.</div>`,
+    `<button value="cancel">Cancel</button><button type="button" class="primary danger-fill" data-act="cloud-delete" data-workspace="${esc(id)}">Delete cloud copy</button>`);
+}
+
+async function deleteCloudWorkspace(id) {
+  await cloudRepository().deleteWorkspace(id);
+  if (state.project.id === id) {
+    state.cloudRevision = null;
+    state.cloudDirty = true;
+    await idbSet("cloud-state", null);
+    renderStatus();
+  }
+  closeModal();
+  showToast("Cloud workspace deleted. The local workspace remains available.");
 }
 
 function openAddModule() {
@@ -3106,6 +3260,9 @@ function openCommandPalette() {
     ["Manage namespaces", "namespaces", ""],
     ["Add module", "add-module", ""],
     ["Workspace menu", "workspace-menu", ""],
+    ["Save cloud checkpoint", "cloud-save", ""],
+    ["Open cloud workspace", "cloud-open-list", ""],
+    ["Open cloud checkpoints", "cloud-history", ""],
     ["Workspace settings", "workspace-settings", ""],
     ["Reopen exported workspace ZIP", "reopen", ""],
     ["Revert to session start", "recover", ""],
@@ -3134,6 +3291,18 @@ function movePaletteSelection(delta) {
 async function performAction(action, target) {
   try {
     switch (action) {
+      case "cloud-menu": openCloudMenu(); break;
+      case "cloud-save": await withBusy("Saving cloud checkpoint…", saveWorkspaceToCloud); break;
+      case "cloud-open-list": await withBusy("Loading cloud workspaces…", openCloudWorkspaceList); break;
+      case "cloud-open": await openCloudWorkspace(target.dataset.workspace); break;
+      case "cloud-history": await withBusy("Loading cloud checkpoints…", openCloudHistory); break;
+      case "cloud-open-checkpoint": await openCloudCheckpoint(target.dataset.revision); break;
+      case "cloud-delete-confirm": confirmCloudDelete(target.dataset.workspace); break;
+      case "cloud-delete": await deleteCloudWorkspace(target.dataset.workspace); break;
+      case "cloud-signout":
+        await cloudRepository().signOut();
+        window.location.reload();
+        break;
       case "new-workspace": openNewWorkspace(); break;
       case "workspace-menu": openWorkspaceMenu(); break;
       case "add-module": openAddModule(); break;
@@ -3402,6 +3571,8 @@ function reportError(error) {
 /* ── Initialization ───────────────────────────────────────────────────────── */
 
 async function init() {
+  bindAuthGateEvents();
+  if (!await authorizeCloudSession()) return;
   const n3 = n3Status();
   byId("build-note").textContent = n3.ok ? "local-first" : "parser unavailable";
   if (!n3.ok) setBanner(n3.why, "error");
@@ -3409,6 +3580,11 @@ async function init() {
     state.db = await openDatabase();
     const restored = await restoreProject();
     if (!restored) state.project = createWorkspace();
+    const cloudState = await idbGet("cloud-state");
+    if (cloudState?.workspaceId === state.project.id) {
+      state.cloudRevision = cloudState.revision;
+      state.cloudDirty = cloudState.projectUpdatedAt !== state.project.updatedAt;
+    }
     initWorker();
     loadAllStores();
     const previous = await idbGet("previous-workspace");
@@ -3424,6 +3600,74 @@ async function init() {
   } catch (error) {
     reportError(error);
     setBanner(`Ontology Studio could not initialize: ${esc(error.message)}`, "error");
+  }
+}
+
+function setAuthGateStatus(message, { signIn = false, signOut = false } = {}) {
+  const gate = byId("auth-gate");
+  const status = byId("auth-status");
+  const signInButton = byId("auth-sign-in");
+  const signOutButton = byId("auth-sign-out");
+  if (!gate || !status || !signInButton || !signOutButton) return;
+  gate.hidden = false;
+  status.textContent = message;
+  signInButton.hidden = !signIn;
+  signOutButton.hidden = !signOut;
+}
+
+function bindAuthGateEvents() {
+  const signInButton = byId("auth-sign-in");
+  const signOutButton = byId("auth-sign-out");
+  if (!signInButton || !signOutButton || signInButton.dataset.bound) return;
+  signInButton.dataset.bound = "true";
+  signInButton.addEventListener("click", async () => {
+    signInButton.disabled = true;
+    setAuthGateStatus("Opening GitHub sign-in…");
+    try {
+      await cloudRepository().signIn();
+    } catch (error) {
+      setAuthGateStatus(error?.message || String(error), { signIn: true });
+      signInButton.disabled = false;
+    }
+  });
+  signOutButton.addEventListener("click", async () => {
+    try {
+      await cloudRepository().signOut();
+      window.location.reload();
+    } catch (error) {
+      setAuthGateStatus(error?.message || String(error), { signOut: true });
+    }
+  });
+}
+
+async function authorizeCloudSession() {
+  if (!window.OntologyCloud) {
+    setAuthGateStatus("Supabase authentication is unavailable. Verify the deployed Supabase vendor and configuration files.");
+    return false;
+  }
+  try {
+    const user = await cloudRepository().getUser();
+    if (!user) {
+      setAuthGateStatus("Sign in with the GitHub account that owns this application.", { signIn: true });
+      return false;
+    }
+
+    const allowed = await cloudRepository().isAllowedUser();
+    if (!allowed) {
+      setAuthGateStatus("This GitHub account is not authorized to use Ontology Studio.", { signOut: true });
+      return false;
+    }
+
+    state.cloudUser = user;
+    byId("auth-gate").hidden = true;
+    document.body.classList.remove("auth-locked");
+    return true;
+  } catch (error) {
+    setAuthGateStatus(
+      `Cloud access could not be verified: ${error?.message || String(error)}. Confirm that the Supabase SQL migration has been applied.`,
+      { signOut: true }
+    );
+    return false;
   }
 }
 
