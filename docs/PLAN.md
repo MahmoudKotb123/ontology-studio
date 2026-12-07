@@ -43,7 +43,8 @@ The user can:
 3. Import one or multiple Turtle files.
 4. Add frequently used ontologies from curated presets or a custom URL.
 5. Keep imported ontologies read-only and visually distinct from local modules.
-6. Browse classes, individuals and properties in TBox, ABox and RBox views.
+6. Browse an ontology-level hub-and-spoke map, then classes, individuals and properties in the
+   selected ontology's TBox, ABox and RBox views.
 7. Search by label, alternate label, CURIE and full IRI.
 8. Select an entity and see only its asserted lineage and direct relationships.
 9. Follow lineage across namespace and module boundaries.
@@ -100,8 +101,10 @@ Header:
 
 Body:
 
-- Left: searchable entity list or tree.
-- Center: scoped lineage/relation graph, with list mode as an alternative.
+- Left: ontology-source navigator on the workspace overview; a scoped entity list after opening
+  one ontology.
+- Center: ontology interconnection map first, then the asserted class hierarchy for the selected
+  ontology, with list mode as an alternative.
 - Right: selected entity details and editor.
 
 Responsive behavior:

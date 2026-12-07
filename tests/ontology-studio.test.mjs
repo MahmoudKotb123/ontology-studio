@@ -58,6 +58,7 @@ try {
     "state",
     "n3Status",
     "createWorkspace",
+    "loadAllStores",
     "parseTurtle",
     "serializeTurtle",
     "blankNodePolicy",
@@ -68,6 +69,12 @@ try {
     "createZip",
     "readZip",
     "setEntityAnnotation",
+    "ontologySourceModels",
+    "visibleOntologies",
+    "ontologyHierarchy",
+    "visibleEntities",
+    "entityEditableInScope",
+    "entityTypesInSource",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
@@ -114,6 +121,77 @@ try {
   app.state.project = app.createWorkspace();
   app.state.indexes.entities.clear();
   app.state.project.prefixes.ex = "https://example.org/ontology/";
+  app.state.project.modules[0].name = "coca-cola-domain";
+  app.state.project.modules[0].text = `@prefix ex: <https://example.org/coca-cola/> .
+@prefix up: <https://example.org/upstream/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://example.org/coca-cola/> a owl:Ontology ; rdfs:label "Coca-Cola Domain"@en .
+ex:Beverage a owl:Class ; rdfs:label "Beverage"@en ; rdfs:subClassOf up:Product .
+ex:CocaCola a owl:Class ; rdfs:label "Coca Cola"@en ; rdfs:subClassOf ex:Beverage .
+ex:CherryCocaCola a owl:Class ; rdfs:label "Cherry Coca Cola"@en ; rdfs:subClassOf ex:CocaCola .
+ex:Referenced a owl:Class ; rdfs:label "Referenced only"@en .
+`;
+  app.state.project.imports.push({
+    id: "upstream-domain",
+    name: "upstream-products.ttl",
+    editable: false,
+    text: `@prefix up: <https://example.org/upstream/> .
+@prefix cc: <https://example.org/coca-cola/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://example.org/upstream/> a owl:Ontology ; rdfs:label "Upstream Products"@en .
+up:Product a owl:Class ; rdfs:label "Product"@en .
+cc:Beverage a owl:Class ; rdfs:label "Beverage"@en .
+cc:Beverage rdfs:subClassOf up:Product .
+cc:Referenced rdfs:label "Referenced only"@en .
+`,
+  });
+  app.loadAllStores();
+
+  const overview = app.ontologySourceModels();
+  a.eq("ontology overview includes every module and import", overview.models.length, 2);
+  const cocaSource = overview.models.find((model) => model.label === "Coca-Cola Domain");
+  a.ok("ontology overview counts all declared local classes", cocaSource?.classes === 4);
+  const upstreamSource = overview.models.find((model) => model.label === "Upstream Products");
+  a.ok("duplicate class declaration remains attributed to every source", upstreamSource?.classes === 2);
+  a.ok("reference-only entities do not inherit another source's rdf:type", upstreamSource?.entities.every((entity) =>
+    entity.label !== "Referenced only" || !app.entityTypesInSource(entity, "upstream-domain").includes("http://www.w3.org/2002/07/owl#Class")
+  ));
+  a.ok("ontology overview exposes cross-source hierarchy references", overview.links.some((link) =>
+    link.sourceId === app.state.project.modules[0].id
+    && link.targetId === "upstream-domain"
+    && link.relations.includes("subClassOf")
+  ));
+
+  app.state.search = "coca cola";
+  const searchOverview = app.visibleOntologies();
+  a.eq("global ontology search finds the source containing a hidden class", searchOverview.models.length, 1);
+  a.ok("global ontology search reports the matched contained entity", searchOverview.models[0].matchedEntities.some((entity) =>
+    entity.label === "Coca Cola"
+  ));
+  app.state.selectedOntology = app.state.project.modules[0].id;
+  app.state.mode = "TBox";
+  a.eq("ontology scope excludes classes from other sources", app.visibleEntities().map((entity) => entity.label), ["Cherry Coca Cola", "Coca Cola"]);
+  a.ok("a class duplicated by an import stays editable in its local source",
+    app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), app.state.project.modules[0].id));
+  a.eq("a class duplicated by an import is read-only in the imported source",
+    app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), "upstream-domain"), false);
+  const scopedHierarchy = app.ontologyHierarchy(app.state.project.modules[0].id);
+  a.eq("scope search includes asserted ancestors and external context", scopedHierarchy.nodes.map((node) => node.label), ["Product", "Beverage", "Coca Cola", "Cherry Coca Cola"]);
+  a.ok("scope hierarchy marks an imported parent as external context", scopedHierarchy.nodes.find((node) => node.label === "Product")?.external);
+  a.eq("duplicate assertions produce one hierarchy edge", scopedHierarchy.edges.filter((edge) =>
+    edge.child.endsWith("/Beverage") && edge.parent.endsWith("/Product")
+  ).length, 1);
+  app.state.listLimit = 2;
+  const boundedHierarchy = app.ontologyHierarchy(app.state.project.modules[0].id);
+  a.eq("search results remain bounded until the user expands the hierarchy", boundedHierarchy.nodes.length, 2);
+  a.ok("bounded hierarchy reports the remaining node count", boundedHierarchy.truncated > 0);
+  app.state.listLimit = 300;
+  app.state.search = "";
+  app.state.selectedOntology = null;
+
   const expression = app.parseManchester("ex:Vehicle and ex:hasPart some ex:Battery");
   a.eq("Manchester parser respects conjunction", expression.op, "and");
   const expressionQuads = [];

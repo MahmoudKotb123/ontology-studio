@@ -55,6 +55,8 @@ const HELP = {
   "restriction-only": ["Only values from", "Restricts every existing value, but does not require a value to exist.", "Every recorded ingredient must be a Material Entity; zero ingredients still satisfies this axiom."],
   "property-chain": ["Property chain", "Composes properties in order to imply a result property.", "located in followed by part of implies located in."],
   "deprecate": ["Deprecate entity", "Keeps the IRI stable while marking it obsolete and naming a replacement.", "LegacyCustomer remains usable; new work points to Customer."],
+  "relation-node": ["Open relationship endpoint", "Selects this named entity and updates the scoped graph to the ontology that declares it.", "Select Material Entity to follow a class relation into BFO."],
+  "relation-edge": ["Asserted relationship", "Shows a statement asserted in one of the loaded ontology sources. External-namespace endpoints remain visible for navigation.", "Coca Cola subClassOf Brand remains visible even when the parent is declared in another source."],
   "remove-namespace": ["Remove namespace mapping", "Removes only the prefix alias; full IRIs remain unchanged.", "Removing cco: displays the complete CCO IRI."],
   "blank-nodes": ["Structural blank nodes", "OWL restrictions and RDF lists may use internal blank nodes. They are never editable entities.", "A restriction node represents `has part some Battery` without exposing the node."],
   "subClassOf": ["Subclass", "Asserts a necessary class condition; it does not by itself classify every matching instance.", "Battery is a subclass of Material Entity."],
@@ -103,6 +105,8 @@ const ACTION_HELP = {
   "dismiss-banner": ["Dismiss", "Hides this status banner. It does not undo what the banner reports.", "Dismiss a parser warning after reading it."],
   "layout-graph": ["Show graph", "Shows the selected entity's direct asserted relationships as a graph.", "Switch to the graph to see parents above and children below."],
   "layout-list": ["Show relationship list", "Shows the same direct asserted relationships as a grouped, screen-reader friendly list.", "Use the list to read every relationship with its predicate."],
+  "ontology-overview": ["All ontologies", "Returns from one ontology's hierarchy to the workspace map of ontology hubs and their interconnections.", "Return to the workspace map to compare local modules with imported ontologies."],
+  "select-ontology": ["Open ontology", "Scopes the navigator and hierarchy canvas to the classes declared by this ontology source.", "Open the ontology containing Coca Cola instead of searching the whole workspace graph."],
   "copy": ["Copy", "Copies this value to the clipboard.", "Copy a full IRI to paste into a SPARQL query."],
   "copy-entity-turtle": ["Copy Turtle", "Copies the selected entity's asserted outgoing statements to the clipboard as Turtle.", "Paste a class's Turtle into a review comment."],
   "edit-label": ["Edit label", "Replaces the rdfs:label. The IRI never changes when a label changes.", "Rename 'Car' to 'Passenger car' without breaking references."],
@@ -157,6 +161,7 @@ let state = {
   mode: "TBox",
   layout: "graph",
   sourceFilter: "all",
+  selectedOntology: null,
   search: "",
   searchDefinitions: false,
   listLimit: 300,
@@ -185,6 +190,7 @@ function emptyIndexes() {
     labels: new Map(),
     localNames: new Map(),
     sources: new Map(),
+    ontologySources: new Map(),
   };
 }
 
@@ -592,6 +598,11 @@ function moduleById(id) {
   return state.project?.modules.find((module) => module.id === id) || state.project?.modules[0] || null;
 }
 
+function sourceById(id) {
+  return [...(state.project?.modules || []), ...(state.project?.imports || [])]
+    .find((source) => source.id === id) || null;
+}
+
 function activeModule() {
   return moduleById(state.project?.activeModule);
 }
@@ -615,6 +626,23 @@ function entityKind(entity) {
   if (types.includes(OWL + "AnnotationProperty")) return "annotationProperty";
   if (types.includes(OWL + "NamedIndividual")) return "individual";
   return "unknown";
+}
+
+function entityTypesInSource(entity, sourceId = state.selectedOntology) {
+  if (!entity) return [];
+  if (!sourceId) return [...(entity.types || [])];
+  return [...(entity.typesBySource?.get(sourceId) || [])];
+}
+
+function entityKindInSource(entity, sourceId = state.selectedOntology) {
+  return entityKind({ ...entity, types: entityTypesInSource(entity, sourceId) });
+}
+
+function entityEditableInScope(entity, sourceId = state.selectedOntology) {
+  if (!entity) return false;
+  if (!sourceId) return !entity.imported;
+  const source = state.indexes.ontologySources.get(sourceId);
+  return Boolean(source?.editable && entity.sources.has(sourceId));
 }
 
 function kindLetter(kind) {
@@ -722,6 +750,37 @@ function parseRecord(record) {
   return { record, store, quads: parsed.quads };
 }
 
+function ontologySourceMetadata(source, quads) {
+  const ontologyRows = quads.filter((quad) =>
+    quad.predicate.value === RDF_TYPE
+    && quad.object.termType === "NamedNode"
+    && quad.object.value === OWL + "Ontology"
+    && quad.subject.termType === "NamedNode"
+  );
+  const ontologyIri = ontologyRows[0]?.subject.value || "";
+  const labelQuad = quads.find((quad) =>
+    (!ontologyIri || quad.subject.value === ontologyIri)
+    && quad.predicate.value === RDFS_LABEL
+    && quad.object.termType === "Literal"
+  );
+  const versionQuad = quads.find((quad) =>
+    (!ontologyIri || quad.subject.value === ontologyIri)
+    && quad.predicate.value === OWL + "versionIRI"
+  );
+  return {
+    id: source.id,
+    name: source.name,
+    label: labelQuad?.object.value || source.name,
+    iri: ontologyIri,
+    versionIri: versionQuad?.object.value || "",
+    imports: quads
+      .filter((quad) => quad.predicate.value === OWL + "imports" && quad.object.termType === "NamedNode")
+      .map((quad) => quad.object.value),
+    editable: Boolean(source.editable),
+    imported: !source.editable,
+  };
+}
+
 function loadAllStores() {
   state.stores = new Map();
   for (const record of [...state.project.modules, ...state.project.imports]) {
@@ -735,29 +794,47 @@ function loadAllStores() {
 function rebuildIndexes() {
   const indexes = emptyIndexes();
   const aggregate = new Map();
+  const sourceAssertions = [];
   for (const source of [...(state.project?.modules || []), ...(state.project?.imports || [])]) {
     const parsed = parseOntologyDocument(source.text, state.project?.baseIRI || "");
     if (!parsed.ok) continue;
     state.stores.set(source.id, new N3.Store(parsed.quads));
+    indexes.ontologySources.set(source.id, ontologySourceMetadata(source, parsed.quads));
     for (const quad of parsed.quads) {
-      aggregate.set(quadKey(quad), { quad, source });
+      const key = quadKey(quad);
+      aggregate.set(key, { quad, source });
+      sourceAssertions.push({ key, quad, source });
       addMap(indexes.outgoing, quad.subject.value, { ...quadToJSON(quad), sourceId: source.id });
       addMap(indexes.incoming, quad.object.value, { ...quadToJSON(quad), sourceId: source.id });
     }
   }
+  for (const map of [indexes.outgoing, indexes.incoming]) dedupeQuadRows(map);
   state.aggregate = aggregate;
 
-  for (const [key, item] of aggregate) {
+  for (const item of sourceAssertions) {
+    const { key } = item;
     const { quad, source } = item;
     const subject = quad.subject;
     if (subject.termType !== "NamedNode") continue;
     const entity = ensureEntity(indexes, subject.value);
-    entity.quads.push({ key, quad, source });
+    if (!entity.quadKeys.has(key)) {
+      entity.quadKeys.add(key);
+      entity.quads.push({ key, quad, source });
+    }
     entity.sources.add(source.id);
     if (!source.editable) entity.imported = true;
-    if (quad.predicate.value === RDF_TYPE && quad.object.termType === "NamedNode") entity.types.add(quad.object.value);
+    if (quad.predicate.value === RDF_TYPE && quad.object.termType === "NamedNode") {
+      entity.types.add(quad.object.value);
+      if (!entity.typesBySource.has(source.id)) entity.typesBySource.set(source.id, new Set());
+      entity.typesBySource.get(source.id).add(quad.object.value);
+    }
     if (quad.predicate.value === RDFS_LABEL && quad.object.termType === "Literal") {
-      entity.labels.push(termToJSON(quad.object));
+      const label = termToJSON(quad.object);
+      const labelKey = termKey(quad.object);
+      if (!entity.labelKeys.has(labelKey)) {
+        entity.labelKeys.add(labelKey);
+        entity.labels.push(label);
+      }
       indexes.labels.set(subject.value, entity.labels);
     }
   }
@@ -775,6 +852,10 @@ function rebuildIndexes() {
     }
   }
   state.indexes = indexes;
+  if (state.selectedOntology && !indexes.ontologySources.has(state.selectedOntology)) {
+    state.selectedOntology = null;
+    state.selected = null;
+  }
   updateSourceFilter();
 }
 
@@ -783,11 +864,28 @@ function addMap(map, key, value) {
   map.get(key).push(value);
 }
 
+function dedupeQuadRows(map) {
+  for (const [subject, rows] of map) {
+    const grouped = new Map();
+    for (const row of rows) {
+      const key = quadKey(quadFromJSON(row));
+      if (!grouped.has(key)) grouped.set(key, { ...row, sourceIds: new Set() });
+      grouped.get(key).sourceIds.add(row.sourceId);
+    }
+    map.set(subject, [...grouped.values()].map((row) => ({
+      ...row,
+      sourceIds: [...row.sourceIds],
+      sourceId: row.sourceIds.values().next().value || "",
+    })));
+  }
+}
+
 function ensureEntity(indexes, iri) {
   if (!indexes.entities.has(iri)) {
     indexes.entities.set(iri, {
       iri, label: localName(iri), labels: [], types: new Set(), quads: [],
-      sources: new Set(), imported: false,
+      sources: new Set(), typesBySource: new Map(), imported: false,
+      quadKeys: new Set(), labelKeys: new Set(),
     });
   }
   return indexes.entities.get(iri);
@@ -942,7 +1040,8 @@ function visibleEntities() {
   const modeTypes = ENTITY_TYPES[state.mode] || [];
   const query = state.search.trim().toLowerCase();
   return [...state.indexes.entities.values()]
-    .filter((entity) => entity.types.some((type) => modeTypes.includes(type)))
+    .filter((entity) => entityTypesInSource(entity).some((type) => modeTypes.includes(type)))
+    .filter((entity) => !state.selectedOntology || entity.sources.has(state.selectedOntology))
     .filter((entity) => state.sourceFilter === "all"
       || state.sourceFilter === "local" && !entity.imported
       || state.sourceFilter === "import" && entity.imported)
@@ -957,17 +1056,262 @@ function visibleEntities() {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
+const ONTOLOGY_REFERENCE_PREDICATES = new Set([
+  RDF_TYPE, RDFS_SUBCLASS, RDFS_SUBPROP, RDFS_DOMAIN, RDFS_RANGE,
+  OWL + "equivalentClass", OWL + "disjointWith", OWL + "equivalentProperty",
+  OWL + "inverseOf", OWL + "imports",
+]);
+
+function entityMatchesSearch(entity, query = state.search) {
+  const needle = String(query || "").trim().toLowerCase();
+  if (!needle) return true;
+  return entity.label.toLowerCase().includes(needle)
+    || entity.labels.some((label) => String(label.value).toLowerCase().includes(needle))
+    || curie(entity.iri).toLowerCase().includes(needle)
+    || entity.iri.toLowerCase().includes(needle)
+    || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
+      .concat(outgoingValues(entity.iri, IAO_DEF))
+      .some((term) => termLabel(term).toLowerCase().includes(needle));
+}
+
+function ontologySourceModels() {
+  const models = [...(state.indexes.ontologySources?.values() || [])].map((source) => {
+    const entities = [...state.indexes.entities.values()].filter((entity) => entity.sources.has(source.id));
+    return {
+      ...source,
+      entities,
+      classes: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "Class")).length,
+      objectProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "ObjectProperty")).length,
+      datatypeProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "DatatypeProperty")).length,
+      annotationProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "AnnotationProperty")).length,
+      individuals: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "NamedIndividual")).length,
+      connections: 0,
+      matchedEntities: [],
+    };
+  });
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const byIri = new Map(models.flatMap((model) =>
+    [model.iri, model.versionIri].filter(Boolean).map((iri) => [iri, model.id])
+  ));
+  const links = new Map();
+  const addLink = (sourceId, targetId, relation) => {
+    if (!sourceId || !targetId || sourceId === targetId || !byId.has(sourceId) || !byId.has(targetId)) return;
+    const key = `${sourceId}|${targetId}`;
+    if (!links.has(key)) links.set(key, { sourceId, targetId, count: 0, relations: new Set() });
+    const link = links.get(key);
+    link.count += 1;
+    link.relations.add(relation);
+  };
+  for (const rows of state.indexes.outgoing.values()) {
+    for (const raw of rows) {
+      if (!ONTOLOGY_REFERENCE_PREDICATES.has(raw.predicate.value) || raw.object.termType !== "NamedNode") continue;
+      if (raw.predicate.value === OWL + "imports") {
+        const importedId = byIri.get(raw.object.value);
+        if (importedId) {
+          for (const sourceId of raw.sourceIds || [raw.sourceId]) addLink(sourceId, importedId, "imports");
+        }
+        continue;
+      }
+      for (const sourceId of raw.sourceIds || [raw.sourceId]) {
+        for (const targetId of state.indexes.sources.get(raw.object.value) || []) {
+          addLink(sourceId, targetId, predicateName(raw.predicate.value));
+        }
+      }
+    }
+  }
+  for (const link of links.values()) {
+    byId.get(link.sourceId).connections += link.count;
+    byId.get(link.targetId).connections += link.count;
+  }
+  return {
+    models,
+    links: [...links.values()].map((link) => ({
+      ...link,
+      relations: [...link.relations].sort(),
+    })),
+  };
+}
+
+function visibleOntologies(query = state.search) {
+  const needle = String(query || "").trim().toLowerCase();
+  const { models, links } = ontologySourceModels();
+  const visible = models.map((model) => {
+    const matchedEntities = needle
+      ? model.entities.filter((entity) => entityMatchesSearch(entity, needle))
+      : [];
+    const ownMatch = !needle
+      || model.label.toLowerCase().includes(needle)
+      || model.name.toLowerCase().includes(needle)
+      || model.iri.toLowerCase().includes(needle)
+      || model.versionIri.toLowerCase().includes(needle);
+    return { ...model, matchedEntities, matchesSearch: ownMatch || matchedEntities.length > 0 };
+  }).filter((model) => model.matchesSearch)
+    .sort((a, b) => b.classes - a.classes || a.label.localeCompare(b.label));
+  const ids = new Set(visible.map((model) => model.id));
+  return {
+    models: visible,
+    links: links.filter((link) => ids.has(link.sourceId) && ids.has(link.targetId)),
+  };
+}
+
+function selectOntology(sourceId) {
+  const source = sourceById(sourceId);
+  if (!source) {
+    showToast("The ontology source is not present in the loaded workspace.", "error");
+    return;
+  }
+  state.selectedOntology = sourceId;
+  state.selected = null;
+  state.mode = "TBox";
+  state.sourceFilter = "all";
+  activateEditableSource(source);
+  state.graph = null;
+  state.graphExpanded = false;
+  state.listLimit = 300;
+  byId("details")?.classList.remove("closed");
+  render();
+}
+
+function showOntologyOverview() {
+  state.selectedOntology = null;
+  state.selected = null;
+  state.search = "";
+  state.graph = null;
+  state.listLimit = 300;
+  if (byId("search")) byId("search").value = "";
+  render();
+}
+
+function ontologyHierarchy(sourceId = state.selectedOntology, query = state.search) {
+  if (!sourceId) return { nodes: [], edges: [], classCount: 0, matchCount: 0, nodeTotal: 0, truncated: 0 };
+  const localClasses = [...state.indexes.entities.values()]
+    .filter((entity) => entityTypesInSource(entity, sourceId).includes(OWL + "Class") && entity.sources.has(sourceId));
+  const localByIri = new Map(localClasses.map((entity) => [entity.iri, entity]));
+  const matched = new Set(localClasses.filter((entity) => entityMatchesSearch(entity, query)).map((entity) => entity.iri));
+  const included = new Set(query ? matched : localByIri.keys());
+  if (query) {
+    const queue = [...matched];
+    while (queue.length) {
+      const iri = queue.shift();
+      for (const parent of outgoingValues(iri, RDFS_SUBCLASS)) {
+        if (parent.termType !== "NamedNode" || !localByIri.has(parent.value) || included.has(parent.value)) continue;
+        included.add(parent.value);
+        queue.push(parent.value);
+      }
+    }
+  }
+  const entitiesByIri = new Map(localByIri);
+  for (const iri of [...included]) {
+    const entity = entitiesByIri.get(iri);
+    if (!entity) continue;
+    for (const related of outgoingValues(iri, RDFS_SUBCLASS).concat(incomingValues(iri, RDFS_SUBCLASS))) {
+      if (related.termType !== "NamedNode") continue;
+      const relatedEntity = state.indexes.entities.get(related.value);
+      if (!relatedEntity?.types.includes(OWL + "Class") || relatedEntity.sources.has(sourceId)) continue;
+      entitiesByIri.set(related.value, relatedEntity);
+      included.add(related.value);
+    }
+  }
+  const edges = [];
+  for (const entity of entitiesByIri.values()) {
+    if (!included.has(entity.iri)) continue;
+    for (const parent of outgoingValues(entity.iri, RDFS_SUBCLASS)) {
+      if (parent.termType === "NamedNode" && included.has(parent.value)) {
+        edges.push({
+          child: entity.iri,
+          parent: parent.value,
+          predicate: RDFS_SUBCLASS,
+          relation: "subClassOf",
+        });
+      }
+    }
+  }
+  const parentsByChild = new Map();
+  for (const edge of edges) {
+    if (!parentsByChild.has(edge.child)) parentsByChild.set(edge.child, []);
+    parentsByChild.get(edge.child).push(edge.parent);
+  }
+  const depthCache = new Map();
+  const depthOf = (iri, visiting = new Set()) => {
+    if (depthCache.has(iri)) return depthCache.get(iri);
+    if (visiting.has(iri)) return 0;
+    const next = new Set(visiting).add(iri);
+    const depth = Math.max(0, ...(parentsByChild.get(iri) || []).map((parent) => depthOf(parent, next) + 1));
+    depthCache.set(iri, depth);
+    return depth;
+  };
+  const nodes = [...included].map((iri) => {
+    const entity = entitiesByIri.get(iri);
+    const external = !entity.sources.has(sourceId);
+    const externalRelations = outgoingValues(iri, RDFS_SUBCLASS)
+      .concat(incomingValues(iri, RDFS_SUBCLASS))
+      .filter((term) => term.termType === "NamedNode"
+        && state.indexes.entities.get(term.value)?.sources
+        && [...state.indexes.entities.get(term.value).sources].some((id) => id !== sourceId))
+      .length;
+    return {
+      iri,
+      label: entity.label,
+      entity,
+      depth: depthOf(iri),
+      isMatch: matched.has(iri),
+      external,
+      externalRelations,
+    };
+  }).sort((a, b) => a.depth - b.depth || a.label.localeCompare(b.label));
+  const limit = state.graphExpanded ? nodes.length : state.listLimit;
+  const visible = nodes.slice(0, limit);
+  if (state.selected && nodes.some((node) => node.iri === state.selected) && !visible.some((node) => node.iri === state.selected)) {
+    visible.push(nodes.find((node) => node.iri === state.selected));
+  }
+  const visibleIds = new Set(visible.map((node) => node.iri));
+  return {
+    nodes: visible,
+    edges: edges.filter((edge) => visibleIds.has(edge.child) && visibleIds.has(edge.parent)),
+    classCount: localClasses.length,
+    matchCount: matched.size,
+    externalCount: visible.filter((node) => node.external).length,
+    nodeTotal: nodes.length,
+    truncated: Math.max(0, nodes.length - visible.length),
+  };
+}
+
 function selectEntity(iri) {
-  if (!state.indexes.entities.has(iri)) {
+  const entity = state.indexes.entities.get(iri);
+  if (!entity) {
     showToast("The entity is not present in the loaded workspace.", "error");
     return;
   }
+  if (state.selectedOntology && !entity.sources.has(state.selectedOntology)) {
+    const sourceIds = [...entity.sources];
+    const nextSourceId = sourceIds.find((id) => sourceById(id)?.editable) || sourceIds[0];
+    if (nextSourceId) {
+      state.selectedOntology = nextSourceId;
+      const nextSource = sourceById(nextSourceId);
+      if (nextSource) activateEditableSource(nextSource);
+    }
+    state.search = "";
+    if (byId("search")) byId("search").value = "";
+    state.sourceFilter = "all";
+  }
+  const kind = entityKindInSource(entity);
+  state.mode = kind === "individual"
+    ? "ABox"
+    : ["objectProperty", "datatypeProperty", "annotationProperty"].includes(kind)
+      ? "RBox"
+      : "TBox";
   state.selected = iri;
   state.graphExpanded = false;
   localStorage.setItem("ontology-studio:last-selection", iri);
   rememberRecent(iri);
   byId("details")?.classList.remove("closed");
   render();
+}
+
+function activateEditableSource(source) {
+  if (!source?.editable || state.project.activeModule === source.id) return;
+  state.project.activeModule = source.id;
+  setDirty();
 }
 
 function directQuads(iri) {
@@ -2105,6 +2449,7 @@ async function replaceProject(next, reason, cloudRevision = null, cloudDirty = c
         });
   }
   state.selected = null;
+  state.selectedOntology = null;
   state.qc = null;
   state.graph = null;
   state.search = "";
@@ -2217,12 +2562,18 @@ function renderStatus() {
   byId("save-state").textContent = state.dirty ? "Unsaved · autosaving…" : "Saved locally";
   byId("save-state").setAttribute("data-state", state.dirty ? "pending" : "ok");
   renderCloudStatus();
-  byId("selection-state").textContent = state.selected ? curie(state.selected) : "No selection";
+  byId("selection-state").textContent = state.selected
+    ? curie(state.selected)
+    : state.selectedOntology
+      ? state.indexes.ontologySources.get(state.selectedOntology)?.label || "Ontology selected"
+      : "Ontology overview";
   const qc = state.qc;
   byId("qc-state").textContent = qc
     ? `${qc.counts.errors ? `${qc.counts.errors} blocking` : "Checks clear"} · ${qc.counts.findings} findings · No reasoner was run`
     : "Checks not run";
   byId("qc-state").setAttribute("data-state", !qc ? "idle" : qc.counts.errors ? "error" : qc.counts.findings ? "pending" : "ok");
+  const modeTabs = document.querySelector(".mode-tabs");
+  if (modeTabs) modeTabs.hidden = !state.selectedOntology;
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === state.mode);
     button.setAttribute("aria-pressed", String(button.dataset.view === state.mode));
@@ -2253,20 +2604,60 @@ function renderCloudStatus() {
 }
 
 function renderNavigator() {
-  renderQuickAccess();
-  const entities = visibleEntities();
   const list = byId("entity-list");
+  const overview = !state.selectedOntology;
+  const search = byId("search");
+  if (search) {
+    search.placeholder = overview ? "Ontology, class, CURIE or IRI" : "Class, CURIE or IRI";
+    search.setAttribute("aria-label", overview ? "Search ontologies and contained entities" : "Search scoped entities");
+  }
+  const sourceFilter = byId("source-filter");
+  if (sourceFilter) sourceFilter.hidden = true;
+  const searchDefinitions = byId("search-definitions");
+  const searchScope = searchDefinitions?.closest?.(".search-scope");
+  if (searchScope) searchScope.hidden = true;
+  const addEntityButton = document.querySelector('.navigator-row [data-act="add-entity"]');
+  if (addEntityButton) {
+    const source = state.indexes.ontologySources.get(state.selectedOntology);
+    addEntityButton.hidden = overview || Boolean(source?.imported);
+  }
+  byId("entity-list").setAttribute("aria-label", overview ? "Ontologies" : "Entities");
+  renderQuickAccess();
+  if (overview) {
+    const { models } = visibleOntologies();
+    if (!models.length) {
+      list.innerHTML = `<div class="empty-state"><h2>No ontology match</h2><p>Nothing in the ontology names or contained entities matches “${esc(state.search)}”.</p></div>`;
+      return;
+    }
+    list.innerHTML = models.map((model) => {
+      const matches = state.search.trim() && model.matchedEntities.length
+        ? `<span class="ontology-match">${model.matchedEntities.length} matching ${model.matchedEntities.length === 1 ? "entity" : "entities"}${model.matchedEntities[0] ? ` · ${esc(model.matchedEntities[0].label)}` : ""}</span>`
+        : "";
+      return `<button class="ontology-row" role="option" data-ontology="${esc(model.id)}" aria-label="${esc(`${model.label}, ${model.classes} ${model.classes === 1 ? "class" : "classes"}`)}">
+        <span class="ontology-avatar ${model.imported ? "imported" : ""}" aria-hidden="true">${esc(model.label.slice(0, 2).toUpperCase())}</span>
+        <span class="ontology-copy">
+          <span class="ontology-label">${esc(model.label)}</span>
+          <span class="ontology-meta">${model.classes} ${model.classes === 1 ? "class" : "classes"} · ${model.objectProperties + model.datatypeProperties + model.annotationProperties} properties · ${model.individuals} individuals</span>
+          ${matches}
+        </span>
+        <span class="ontology-origin">${model.imported ? "Import" : "Local"}</span>
+      </button>`;
+    }).join("");
+    return;
+  }
+  const entities = visibleEntities();
   if (!entities.length) {
-    list.innerHTML = `<div class="empty-state"><p>No matching ${esc(state.mode)} entities.</p><button class="primary" data-act="add-entity">Add entity</button></div>`;
+    list.innerHTML = `<div class="empty-state"><p>No matching ${esc(state.mode)} entities in this ontology.</p><button class="primary" data-act="add-entity">Add entity</button></div>`;
     return;
   }
   const shown = entities.slice(0, state.listLimit);
   list.innerHTML = shown.map((entity) => {
-    const sources = [...entity.sources].map((id) => moduleById(id)?.name || state.project.imports.find((item) => item.id === id)?.name || "");
+    const sources = [...entity.sources].map((id) => state.indexes.ontologySources.get(id)?.label || sourceById(id)?.name || "");
+    const editable = entityEditableInScope(entity);
     return `<button class="entity-row" role="option" data-select="${esc(entity.iri)}" aria-selected="${state.selected === entity.iri}">
-      <span class="entity-kind ${entity.imported ? "imported" : ""}" data-kind="${entityKind(entity)}">${kindLetter(entityKind(entity))}</span>
+      <span class="entity-kind ${editable ? "" : "imported"}" data-kind="${entityKindInSource(entity)}">${kindLetter(entityKindInSource(entity))}</span>
       <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(curie(entity.iri))}</span></span>
-      <span class="entity-source">${entity.imported ? "import" : "local"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
+      <span class="entity-source">${editable ? "local" : "read-only"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
     </button>`;
   }).join("") + (entities.length > shown.length
     ? `<div class="callout" style="margin:8px"><b>${shown.length} of ${entities.length}</b> matching entities displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>`
@@ -2278,11 +2669,53 @@ function renderCanvas() {
     button.classList.toggle("active", button.dataset.layout === state.layout);
     button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
   });
-  if (!state.selected) {
-    byId("canvas-title").textContent = "Select an entity";
-    byId("canvas-summary").textContent = "The graph shows a bounded asserted neighborhood; it never starts with the whole ontology.";
-    byId("canvas").innerHTML = `<div class="empty-state"><h2>Asserted lineage</h2><p>Choose an entity from the navigator. Direct parents, children and relationships will appear here.</p></div>`;
+  const ontologyBack = byId("ontology-back");
+  if (ontologyBack) ontologyBack.hidden = !state.selectedOntology || state.mode === "TBox";
+  const expandAction = document.querySelector('.canvas-actions [data-act="expand"]');
+  if (expandAction) expandAction.hidden = true;
+  if (!state.selectedOntology) {
+    byId("canvas-title").textContent = "Ontology map";
+    const { models, links } = visibleOntologies();
+    const sourceLabel = `${models.length} ${models.length === 1 ? "source" : "sources"}`;
+    const linkLabel = `${links.length} ${links.length === 1 ? "connection" : "connections"}`;
+    byId("canvas-summary").textContent = `${sourceLabel} · ${linkLabel} · Choose a hub to inspect only that ontology`;
+    if (state.layout === "list") renderOntologyOverviewList(models, links);
+    else renderOntologyOverview(models, links);
     return;
+  }
+  const ontology = state.indexes.ontologySources.get(state.selectedOntology);
+  if (!ontology) {
+    showOntologyOverview();
+    return;
+  }
+  if (state.mode === "TBox") {
+    const hierarchy = ontologyHierarchy(state.selectedOntology);
+    if (expandAction) {
+      expandAction.hidden = hierarchy.truncated === 0 && !state.graphExpanded;
+      expandAction.textContent = state.graphExpanded ? "Collapse" : "Expand hierarchy";
+    }
+    byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li aria-current="page"><strong>${esc(ontology.label)}</strong></li></ol></nav>`;
+    const filtered = state.search.trim()
+      ? `${hierarchy.matchCount} ${hierarchy.matchCount === 1 ? "match" : "matches"} shown with asserted ancestry`
+      : `${hierarchy.classCount} ${hierarchy.classCount === 1 ? "class" : "classes"} in this ontology`;
+    const context = hierarchy.externalCount
+      ? `${hierarchy.externalCount} related ${hierarchy.externalCount === 1 ? "entity" : "entities"} from other ontologies`
+      : "No cross-ontology relations in this view";
+    const collapsed = hierarchy.truncated ? ` · ${hierarchy.truncated} deeper classes collapsed` : "";
+    byId("canvas-summary").textContent = `${filtered} · ${context}${collapsed}`;
+    if (state.layout === "list") renderOntologyHierarchyList(hierarchy);
+    else renderOntologyHierarchyGraph(hierarchy);
+    return;
+  }
+  if (!state.selected) {
+    byId("canvas-title").textContent = ontology.label;
+    byId("canvas-summary").textContent = `Choose a ${state.mode === "ABox" ? "named individual" : "property"} from this ontology.`;
+    byId("canvas").innerHTML = `<div class="empty-state"><h2>${esc(state.mode)} in ${esc(ontology.label)}</h2><p>The navigator is scoped to this ontology only.</p></div>`;
+    return;
+  }
+  if (expandAction) {
+    expandAction.hidden = false;
+    expandAction.textContent = state.graphExpanded ? "Collapse" : "Expand";
   }
   const relations = semanticRelations(state.selected);
   const limit = state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit;
@@ -2295,7 +2728,7 @@ function renderCanvas() {
 }
 
 function ancestorPath(iri) {
-  const kind = entityKind(state.indexes.entities.get(iri));
+  const kind = entityKindInSource(state.indexes.entities.get(iri));
   const step = kind === "class" ? RDFS_SUBCLASS : kind === "individual" ? null : RDFS_SUBPROP;
   const path = [];
   const seen = new Set([iri]);
@@ -2339,11 +2772,236 @@ function rememberRecent(iri) {
 function renderQuickAccess() {
   const box = byId("quick-access");
   if (!box || !state.project) return;
+  if (!state.selectedOntology) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
   const pinned = Object.keys(state.project.views || {}).filter((iri) => state.indexes.entities.has(iri));
-  const recent = recentEntities().filter((iri) => state.indexes.entities.has(iri) && !pinned.includes(iri)).slice(0, 6);
+  const scoped = (iri) => state.indexes.entities.get(iri)?.sources.has(state.selectedOntology);
+  const recent = recentEntities().filter((iri) => state.indexes.entities.has(iri) && scoped(iri) && !pinned.includes(iri)).slice(0, 6);
+  const visiblePinned = pinned.filter(scoped);
   const chips = (items) => items.map((iri) => `<button class="chip quick-chip ${iri === state.selected ? "current" : ""}" data-select="${esc(iri)}" title="${esc(curie(iri))}">${esc(preferredLabel(iri))}</button>`).join("");
-  box.hidden = !pinned.length && !recent.length;
-  box.innerHTML = `${pinned.length ? `<section aria-label="Pinned entities"><h3>Pinned</h3><div class="chip-row">${chips(pinned)}</div></section>` : ""}${recent.length ? `<section aria-label="Recently viewed entities"><h3>Recent</h3><div class="chip-row">${chips(recent)}</div></section>` : ""}`;
+  box.hidden = !visiblePinned.length && !recent.length;
+  box.innerHTML = `${visiblePinned.length ? `<details class="quick-section" open><summary>Pinned <span>${visiblePinned.length}</span></summary><div class="chip-row">${chips(visiblePinned)}</div></details>` : ""}${recent.length ? `<details class="quick-section" open><summary>Recent <span>${recent.length}</span></summary><div class="chip-row">${chips(recent)}</div></details>` : ""}`;
+}
+
+const ONTOLOGY_NODE_WIDTH = 220;
+
+function buildOntologyOverviewModel(models, links) {
+  const nodes = new Map();
+  const edges = [];
+  const workspace = {
+    key: "workspace",
+    label: state.project.title,
+    w: 210,
+    h: 92,
+    x: 0,
+    y: 0,
+    kind: "workspace",
+    lines: wrapLabel(state.project.title, 23, 3),
+    pinned: false,
+  };
+  nodes.set(workspace.key, workspace);
+  const count = Math.max(models.length, 1);
+  const radiusX = Math.max(310, 180 + count * 48);
+  const radiusY = Math.max(250, 150 + count * 32);
+  models.forEach((model, index) => {
+    const angle = count === 1 ? Math.PI / 2 : -Math.PI / 2 + index * Math.PI * 2 / count;
+    const hub = {
+      key: model.id,
+      ontologyId: model.id,
+      model,
+      label: model.label,
+      lines: wrapLabel(model.label, 25, 3),
+      w: ONTOLOGY_NODE_WIDTH,
+      h: 92 + (model.matchedEntities.length ? 20 : 0),
+      x: Math.cos(angle) * radiusX,
+      y: Math.sin(angle) * radiusY,
+      kind: "ontology",
+      pinned: false,
+    };
+    nodes.set(hub.key, hub);
+    edges.push({ kind: "workspace", source: workspace.key, target: hub.key });
+    const metrics = [
+      ["classes", model.classes, "classes"],
+      ["properties", model.objectProperties + model.datatypeProperties + model.annotationProperties, "properties"],
+      ["individuals", model.individuals, "individuals"],
+    ];
+    metrics.forEach(([kind, value, label], metricIndex) => {
+      const spoke = {
+        key: `${model.id}:metric:${kind}`,
+        label,
+        value,
+        model,
+        w: 72,
+        h: 45,
+        x: hub.x + (metricIndex - 1) * 84,
+        y: hub.y + 92,
+        kind: "metric",
+        metric: kind,
+        lines: [label],
+        pinned: false,
+      };
+      nodes.set(spoke.key, spoke);
+      edges.push({ kind: "spoke", source: hub.key, target: spoke.key });
+    });
+  });
+  for (const link of links) edges.push({ ...link, kind: "ontology" });
+  return { selected: "ontology-overview", nodes, edges, view: null, kind: "overview" };
+}
+
+function ontologyOverviewLinksMarkup(model) {
+  return model.edges.map((edge) => {
+    const from = model.nodes.get(edge.source || edge.sourceId);
+    const to = model.nodes.get(edge.target || edge.targetId);
+    if (!from || !to) return "";
+    const sourceKey = edge.source || edge.sourceId;
+    const targetKey = edge.target || edge.targetId;
+    const [startX, startY] = clipToBox(to.x, to.y, from);
+    const [endX, endY] = clipToBox(from.x, from.y, to);
+    const className = edge.kind === "ontology" ? "ontology-connection" : edge.kind === "spoke" ? "ontology-spoke-edge" : "ontology-workspace-edge";
+    const label = edge.kind === "ontology" ? `${edge.count} ref${edge.count === 1 ? "" : "s"}` : "";
+    const labelWidth = label.length * 6.2 + 14;
+    const labelX = (startX + endX) / 2;
+    const labelY = (startY + endY) / 2;
+    return `<g class="graph-link" data-source="${esc(sourceKey)}" data-target="${esc(targetKey)}">
+      <path class="graph-edge ${className}" d="M ${startX} ${startY} L ${endX} ${endY}" ${edge.kind === "ontology" ? 'marker-end="url(#arrow)"' : ""}></path>
+      ${label ? `<rect class="graph-edge-pill ontology-edge-pill" x="${labelX - labelWidth / 2}" y="${labelY - 10}" width="${labelWidth}" height="20" rx="10"></rect><text class="graph-edge-label" x="${labelX}" y="${labelY + 4}" text-anchor="middle">${label}</text>` : ""}
+    </g>`;
+  }).join("");
+}
+
+function ontologyOverviewNodeMarkup(node) {
+  if (node.kind === "workspace") {
+    return `<g class="ontology-workspace graph-node" data-node="${esc(node.key)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})" tabindex="0" role="img" aria-label="Workspace ${esc(node.label)}">
+      <rect width="${node.w}" height="${node.h}" rx="18"></rect>
+      <text class="ontology-eyebrow" x="18" y="24">WORKSPACE</text>
+      <text class="graph-node-label" x="18" y="51">${node.lines.map((line, index) => `<tspan x="18" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
+      <text class="ontology-node-meta" x="18" y="${node.h - 15}">${state.project.modules.length} modules · ${state.project.imports.length} imports</text>
+    </g>`;
+  }
+  if (node.kind === "metric") {
+    return `<g class="ontology-spoke" data-node="${esc(node.key)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
+      <rect width="${node.w}" height="${node.h}" rx="22"></rect>
+      <text class="ontology-spoke-value" x="${node.w / 2}" y="20" text-anchor="middle">${node.value}</text>
+      <text class="ontology-spoke-label" x="${node.w / 2}" y="35" text-anchor="middle">${esc(node.label)}</text>
+    </g>`;
+  }
+  const matchText = node.model.matchedEntities.length ? `${node.model.matchedEntities.length} match${node.model.matchedEntities.length === 1 ? "" : "es"}` : `${node.model.connections} link${node.model.connections === 1 ? "" : "s"}`;
+  return `<g class="graph-node ontology-hub" data-ontology="${esc(node.ontologyId)}" data-node="${esc(node.key)}" data-help="select-ontology" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})" tabindex="0" role="button" aria-label="${esc(`Open ${node.label}`)}">
+      <title>${esc(`${node.label}\n${node.model.iri || node.model.name}`)}</title>
+      <rect width="${node.w}" height="${node.h}" rx="18"></rect>
+      <text class="ontology-eyebrow" x="16" y="23">${node.model.imported ? "IMPORTED ONTOLOGY" : "LOCAL ONTOLOGY"}</text>
+      <text class="graph-node-label" x="16" y="48">${node.lines.map((line, index) => `<tspan x="16" dy="${index ? 16 : 0}">${esc(line)}</tspan>`).join("")}</text>
+      <text class="ontology-node-meta" x="16" y="${node.h - 16}">${esc(matchText)} · Open hierarchy →</text>
+    </g>`;
+}
+
+function renderOntologyOverview(models, links) {
+  const canvas = byId("canvas");
+  const model = buildOntologyOverviewModel(models, links);
+  model.view = fitGraphView(model, canvas.clientWidth || 760, canvas.clientHeight || 560);
+  state.graph = model;
+  canvas.innerHTML = `<svg class="graph ontology-map" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Ontology map. The workspace connects to ontology hubs, with class, property and individual spokes.">
+    <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker><pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern></defs>
+    <rect class="graph-backdrop" x="-50000" y="-50000" width="100000" height="100000" fill="url(#graph-dots)"></rect>
+    <g class="graph-links">${ontologyOverviewLinksMarkup(model)}</g>
+    <g class="ontology-nodes">${[...model.nodes.values()].map(ontologyOverviewNodeMarkup).join("")}</g>
+  </svg><div class="graph-hint" aria-hidden="true">Select an ontology hub · Drag to pan · Scroll to zoom · Search can find a term inside any ontology</div>`;
+}
+
+function renderOntologyOverviewList(models, links) {
+  state.graph = null;
+  const connectionById = new Map();
+  for (const link of links) {
+    connectionById.set(link.sourceId, (connectionById.get(link.sourceId) || 0) + link.count);
+    connectionById.set(link.targetId, (connectionById.get(link.targetId) || 0) + link.count);
+  }
+  byId("canvas").innerHTML = `<div class="ontology-card-grid">${models.map((model) => `<article class="ontology-card">
+    <div class="badge ${model.imported ? "" : "local"}">${model.imported ? "Imported" : "Local"}</div>
+    <h2>${esc(model.label)}</h2>
+    <p class="ontology-card-iri">${esc(model.iri || model.name)}</p>
+    <div class="ontology-card-counts"><span><b>${model.classes}</b> ${model.classes === 1 ? "class" : "classes"}</span><span><b>${model.objectProperties + model.datatypeProperties + model.annotationProperties}</b> properties</span><span><b>${model.individuals}</b> individuals</span></div>
+    ${model.matchedEntities.length ? `<p class="ontology-card-match">Contains ${model.matchedEntities.length} matching ${model.matchedEntities.length === 1 ? "entity" : "entities"}</p>` : ""}
+    <button class="primary" data-ontology="${esc(model.id)}">Open hierarchy</button>
+    <span class="ontology-card-links">${connectionById.get(model.id) || 0} cross-ontology references</span>
+  </article>`).join("")}</div>`;
+}
+
+function buildOntologyHierarchyGraph(hierarchy) {
+  const nodes = new Map();
+  const groups = new Map();
+  for (const item of hierarchy.nodes) {
+    const lines = wrapLabel(item.label, 23, 3);
+    const node = {
+      key: item.iri,
+      iri: item.iri,
+      label: item.label,
+      lines,
+      w: 190,
+      h: 50 + lines.length * 16,
+      x: 0,
+      y: 0,
+      selected: state.selected === item.iri,
+      searchMatch: item.isMatch,
+      external: item.external,
+      externalRelations: item.externalRelations,
+    };
+    nodes.set(node.key, node);
+    if (!groups.has(item.depth)) groups.set(item.depth, []);
+    groups.get(item.depth).push(node);
+  }
+  let y = 0;
+  for (const [depth, group] of [...groups].sort((a, b) => a[0] - b[0])) {
+    const perRow = 7;
+    const rowCount = Math.ceil(group.length / perRow) || 1;
+    for (let row = 0; row < rowCount; row += 1) {
+      const items = group.slice(row * perRow, (row + 1) * perRow);
+      const width = items.reduce((sum, node) => sum + node.w, 0) + Math.max(0, items.length - 1) * 34;
+      let x = -width / 2;
+      for (const node of items) {
+        node.x = x + node.w / 2;
+        node.y = y;
+        x += node.w + 34;
+      }
+      y += 112;
+    }
+    y += 76;
+  }
+  const edges = hierarchy.edges.map((edge) => ({
+    source: edge.child,
+    target: edge.parent,
+    row: { relation: edge.relation, predicate: { value: edge.predicate } },
+  }));
+  return { selected: state.selectedOntology, nodes, edges, view: null, kind: "hierarchy" };
+}
+
+function renderOntologyHierarchyGraph(hierarchy) {
+  const canvas = byId("canvas");
+  if (!hierarchy.nodes.length) {
+    state.graph = null;
+    canvas.innerHTML = `<div class="empty-state"><h2>${state.search ? "No class match" : "No classes yet"}</h2><p>${state.search ? "Try a shorter label, CURIE or IRI." : "This ontology source contains no named classes."}</p></div>`;
+    return;
+  }
+  const model = buildOntologyHierarchyGraph(hierarchy);
+  model.view = fitGraphView(model, canvas.clientWidth || 760, canvas.clientHeight || 560);
+  state.graph = model;
+  canvas.innerHTML = `<svg class="graph ontology-hierarchy" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Class hierarchy for ${esc(state.indexes.ontologySources.get(state.selectedOntology)?.label || "selected ontology")}">
+    <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker><pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern></defs>
+    <rect class="graph-backdrop" x="-50000" y="-50000" width="100000" height="100000" fill="url(#graph-dots)"></rect>
+    <g class="graph-links">${graphLinksMarkup(model)}</g>
+    <g class="graph-nodes">${[...model.nodes.values()].map(graphNodeMarkup).join("")}</g>
+  </svg><div class="graph-hint" aria-hidden="true">Parents above · Select a class for details · Search adds only matching classes and their ancestors</div>`;
+}
+
+function renderOntologyHierarchyList(hierarchy) {
+  state.graph = null;
+  byId("canvas").innerHTML = `<div class="hierarchy-list">${hierarchy.nodes.length ? hierarchy.nodes.map((node) => `<button class="hierarchy-row ${node.iri === state.selected ? "selected" : ""} ${node.isMatch && state.search ? "match" : ""}" data-select="${esc(node.iri)}" style="--depth:${Math.min(node.depth, 12)}">
+    <span class="hierarchy-branch" aria-hidden="true"></span>
+    <span class="hierarchy-label"><b>${esc(node.label)}</b><code>${esc(curie(node.iri))}</code></span>
+    ${node.external ? `<span class="badge external-badge">External source</span>` : ""}
+  </button>`).join("") : `<div class="empty-state"><h2>No classes</h2><p>This source does not contain a named OWL class.</p></div>`}</div>`;
 }
 
 function renderRelationList(rows) {
@@ -2521,13 +3179,14 @@ function graphLinksMarkup(model) {
 
 function graphNodeMarkup(node) {
   const entity = node.iri ? state.indexes.entities.get(node.iri) : null;
-  const kind = entity ? entityKind(entity) : "expression";
+  const kind = entity ? (node.external ? entityKind(entity) : entityKindInSource(entity)) : "expression";
   const title = node.iri ? `${node.label}\n${node.iri}` : node.label;
-  return `<g class="graph-node ${node.selected ? "selected" : ""} ${entity?.imported ? "imported" : ""}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${entity?.imported ? ", imported" : ""}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
+  const editable = entityEditableInScope(entity);
+  return `<g class="graph-node ${node.selected ? "selected" : ""} ${node.searchMatch ? "search-match" : ""} ${node.external ? "external-context" : ""} ${editable ? "" : "imported"}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${node.external ? ", related external ontology" : editable ? "" : ", imported"}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
       <title>${esc(title)}</title>
       <rect width="${node.w}" height="${node.h}" rx="10"></rect>
       <text class="graph-node-label" x="14" y="24">${node.lines.map((line, index) => `<tspan x="14" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
-      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}</text>
+      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}${node.external ? " · external context" : node.externalRelations ? ` · ${node.externalRelations} cross-source` : ""}</text>
     </g>`;
 }
 
@@ -2575,7 +3234,11 @@ function moveGraphNode(key, x, y) {
   const canvas = byId("canvas");
   canvas.querySelector(`[data-node="${CSS.escape(key)}"]`)?.setAttribute("transform", `translate(${x - node.w / 2},${y - node.h / 2})`);
   const links = canvas.querySelector(".graph-links");
-  if (links) links.innerHTML = graphLinksMarkup(state.graph);
+  if (links) {
+    links.innerHTML = state.graph.kind === "overview"
+      ? ontologyOverviewLinksMarkup(state.graph)
+      : graphLinksMarkup(state.graph);
+  }
 }
 
 function renderGraph(rows) {
@@ -2708,7 +3371,9 @@ function bindGraphInteractions() {
     hideHelp();
     const nodeEl = event.target.closest(".graph-node");
     const start = toWorld(svg, event.clientX, event.clientY);
-    const node = nodeEl ? state.graph.nodes.get(nodeEl.dataset.node) : null;
+    const node = nodeEl && state.graph.kind !== "hierarchy"
+      ? state.graph.nodes.get(nodeEl.dataset.node)
+      : null;
     const origin = node ? { x: node.x, y: node.y } : { ...state.graph.view };
     const startClient = { x: event.clientX, y: event.clientY };
     let moved = false;
@@ -2729,7 +3394,11 @@ function bindGraphInteractions() {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       svg.classList.remove("dragging-node", "panning");
-      if (!moved) return;
+      if (!moved) {
+        if (nodeEl?.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
+        else if (nodeEl?.dataset.select) selectEntity(nodeEl.dataset.select);
+        return;
+      }
       // A drag must not also select the node it started on.
       const swallow = (click) => { click.stopPropagation(); click.preventDefault(); };
       window.addEventListener("click", swallow, { capture: true, once: true });
@@ -2750,7 +3419,8 @@ function bindGraphInteractions() {
     const nodeEl = event.target.closest(".graph-node");
     if (nodeEl && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
-      if (nodeEl.dataset.select) selectEntity(nodeEl.dataset.select);
+      if (nodeEl.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
+      else if (nodeEl.dataset.select) selectEntity(nodeEl.dataset.select);
       return;
     }
     if (event.key === "+" || event.key === "=") { event.preventDefault(); zoomGraph(0.8); return; }
@@ -2759,7 +3429,9 @@ function bindGraphInteractions() {
     if (!step) return;
     event.preventDefault();
     const distance = (event.shiftKey ? 60 : 20) * state.graph.view.w / 800;
-    const node = nodeEl ? state.graph.nodes.get(nodeEl.dataset.node) : null;
+    const node = nodeEl && state.graph.kind !== "hierarchy"
+      ? state.graph.nodes.get(nodeEl.dataset.node)
+      : null;
     if (node) moveGraphNode(node.key, node.x + step[0] * distance, node.y + step[1] * distance);
     else panGraph(step[0] * distance, step[1] * distance);
   });
@@ -2773,12 +3445,17 @@ function truncate(value, length) {
 function renderDetails() {
   const details = byId("details");
   if (!state.selected) {
-    details.innerHTML = `<div class="empty-state"><h2>No entity selected</h2><p>Select an entity to inspect identity, asserted relationships, provenance and Turtle.</p></div>`;
+    const ontology = state.indexes.ontologySources.get(state.selectedOntology);
+    details.innerHTML = ontology
+      ? `<div class="empty-state"><h2>${esc(ontology.label)}</h2><p>Select a class to inspect identity, asserted parents and source-specific relationships.</p></div>`
+      : `<div class="empty-state"><h2>Choose an ontology</h2><p>Open a hub to inspect only its classes and asserted hierarchy. Search also finds entities inside every source.</p></div>`;
     return;
   }
   const entity = state.indexes.entities.get(state.selected);
-  const kind = entityKind(entity);
-  const sourceNames = [...entity.sources].map((id) => moduleById(id)?.name || state.project.imports.find((item) => item.id === id)?.name);
+  const kind = entityKindInSource(entity);
+  const sourceNames = [...entity.sources].map((id) =>
+    state.indexes.ontologySources.get(id)?.label || sourceById(id)?.name || id
+  );
   const definitions = outgoingValues(entity.iri, IAO_DEF).concat(outgoingValues(entity.iri, SKOS_DEF)).map((term) => term.value);
   const comments = outgoingValues(entity.iri, RDFS_COMMENT).map((term) => term.value);
   const parents = outgoingValues(entity.iri, kind === "class" ? RDFS_SUBCLASS : RDFS_SUBPROP);
@@ -2787,7 +3464,7 @@ function renderDetails() {
   const domains = outgoingValues(entity.iri, RDFS_DOMAIN);
   const ranges = outgoingValues(entity.iri, RDFS_RANGE);
   const findings = (state.qc?.findings || []).filter((item) => item.iri === entity.iri);
-  const editable = !entity.imported;
+  const editable = entityEditableInScope(entity);
   details.innerHTML = `
     <div class="details-header">
       <button class="icon-button details-close" data-act="close-details" aria-label="Close details">×</button>
@@ -3303,6 +3980,7 @@ async function performAction(action, target) {
         await cloudRepository().signOut();
         window.location.reload();
         break;
+      case "ontology-overview": showOntologyOverview(); break;
       case "new-workspace": openNewWorkspace(); break;
       case "workspace-menu": openWorkspaceMenu(); break;
       case "add-module": openAddModule(); break;
@@ -3367,9 +4045,14 @@ async function performAction(action, target) {
         break;
       case "zoom-in": zoomGraph(0.8); break;
       case "zoom-out": zoomGraph(1.25); break;
-      case "reset-view": if (state.selected) forgetGraphLayout(state.selected); state.graph = null; state.graphExpanded = false; renderCanvas(); break;
+      case "reset-view":
+        if (state.selected) forgetGraphLayout(state.selected);
+        state.graph = null;
+        state.graphExpanded = false;
+        renderCanvas();
+        break;
       case "expand": state.graphExpanded = !state.graphExpanded; if (state.graph) state.graph.view = null; renderCanvas(); break;
-      case "load-more-entities": state.listLimit += 300; renderNavigator(); break;
+      case "load-more-entities": state.listLimit += 300; state.graph = null; renderNavigator(); renderCanvas(); break;
       case "layout-graph": state.layout = "graph"; renderCanvas(); closeModal(); break;
       case "layout-list": state.layout = "list"; renderCanvas(); closeModal(); break;
       case "confirm-new-workspace":
@@ -3591,8 +4274,6 @@ async function init() {
     if (previous?.project) state.previousWorkspace = { title: previous.project.title, savedAt: previous.savedAt, reason: previous.reason };
     state.sessionStartedAt = new Date().toISOString();
     await idbSet("recovery", { project: serializableProject(), savedAt: state.sessionStartedAt });
-    const lastSelection = localStorage.getItem("ontology-studio:last-selection");
-    if (lastSelection && state.indexes.entities.has(lastSelection)) state.selected = lastSelection;
     bindEvents();
     render();
     if (!restored) await persistProject();
@@ -3641,6 +4322,14 @@ function bindAuthGateEvents() {
 }
 
 async function authorizeCloudSession() {
+  const localHost = ["localhost", "127.0.0.1", "[::1]", ""].includes(window.location.hostname);
+  const localPreview = localHost && new URLSearchParams(window.location.search).get("local-preview") === "1";
+  if (localPreview) {
+    byId("auth-gate").hidden = true;
+    document.body.classList.remove("auth-locked");
+    setBanner("Local preview · cloud access is locked and no data will be uploaded.", "success");
+    return true;
+  }
   if (!window.OntologyCloud) {
     setAuthGateStatus("Supabase authentication is unavailable. Verify the deployed Supabase vendor and configuration files.");
     return false;
@@ -3702,6 +4391,12 @@ function bindEvents() {
       renderCanvas();
       return;
     }
+    const ontology = event.target.closest("[data-ontology]");
+    if (ontology?.dataset.ontology) {
+      event.preventDefault();
+      selectOntology(ontology.dataset.ontology);
+      return;
+    }
     const selected = event.target.closest("[data-select]");
     if (selected && selected.dataset.select) {
       event.preventDefault();
@@ -3730,7 +4425,8 @@ function bindEvents() {
     if (event.target.id === "module-select") {
       state.project.activeModule = event.target.value;
       setDirty();
-      renderStatus();
+      if (state.selectedOntology) selectOntology(event.target.value);
+      else renderStatus();
     }
     if (event.target.id === "source-filter") {
       state.sourceFilter = event.target.value;
@@ -3748,10 +4444,12 @@ function bindEvents() {
     state.search = event.target.value;
     state.listLimit = 300;
     renderNavigator();
+    renderCanvas();
   }, 80));
   byId("search-definitions").addEventListener("change", (event) => {
     state.searchDefinitions = event.target.checked;
     renderNavigator();
+    renderCanvas();
   });
 
   document.addEventListener("input", (event) => {
@@ -3801,7 +4499,7 @@ function bindEvents() {
     const edge = event.target.closest("[data-edge]");
     const action = event.target.closest("[data-act]");
     if (help) scheduleHelp(help.dataset.help, event.clientX, event.clientY);
-    else if (edge) scheduleHelp(predicateName(edge.dataset.edge), event.clientX, event.clientY);
+    else if (edge) scheduleHelp("relation-edge", event.clientX, event.clientY);
     else if (action) scheduleHelp(action.dataset.act, event.clientX, event.clientY);
   });
   document.addEventListener("mouseout", (event) => {
@@ -3815,7 +4513,7 @@ function bindEvents() {
     if (!help && !action && !edge) return;
     const target = help || action || edge;
     const rect = target.getBoundingClientRect();
-    scheduleHelp(help?.dataset.help || action?.dataset.act || predicateName(edge.dataset.edge), rect.left, rect.bottom);
+    scheduleHelp(help?.dataset.help || action?.dataset.act || (edge ? "relation-edge" : ""), rect.left, rect.bottom);
   });
   document.addEventListener("focusout", cancelHelp);
 

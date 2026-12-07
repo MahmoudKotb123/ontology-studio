@@ -48,6 +48,7 @@
 
 /* Base */
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0}
 body{
   display:grid;grid-template-rows:var(--topbar-h) auto minmax(0,1fr) var(--footer-h);
@@ -183,6 +184,18 @@ button.danger:hover:not(:disabled){background:var(--danger-soft);color:var(--dan
 .entity-list{overflow:auto;padding:6px 8px 12px;display:grid;align-content:start;gap:2px;flex:1}
 .quick-access{padding:10px 12px 4px;border-bottom:1px solid var(--line);display:grid;gap:8px;max-height:30%;overflow:auto}
 .quick-access h3{margin:0 0 5px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.quick-section{display:grid;gap:6px}
+.quick-section summary{
+  display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none;
+  font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700
+}
+.quick-section summary::-webkit-details-marker{display:none}
+.quick-section summary::before{content:"›";font-size:14px;line-height:1;transform:rotate(90deg);transition:transform .14s}
+.quick-section:not([open]) summary::before{transform:rotate(0)}
+.quick-section summary span{
+  display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;
+  padding:0 5px;border-radius:99px;background:var(--panel-3);font-size:10px;letter-spacing:0
+}
 .quick-chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;display:inline-block;text-align:left}
 .quick-chip.current{background:var(--accent-soft);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
 .entity-row{
@@ -208,6 +221,23 @@ button.danger:hover:not(:disabled){background:var(--danger-soft);color:var(--dan
 .entity-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font:11.5px/1.45 var(--mono)}
 .entity-source{font-size:11px;color:var(--muted);padding:1px 7px;border-radius:99px;background:var(--panel-3)}
 .entity-list .callout{margin:8px 2px}
+.ontology-row{
+  width:100%;display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:10px;align-items:center;
+  border:1px solid transparent;background:transparent;box-shadow:none;border-radius:var(--r);
+  padding:10px 9px;text-align:left;font-weight:400;min-height:62px;position:relative
+}
+.ontology-row:hover:not(:disabled){background:var(--panel-2);border-color:var(--line);color:inherit}
+.ontology-row:focus-visible{border-color:var(--focus)}
+.ontology-avatar{
+  width:36px;height:36px;border-radius:11px;display:grid;place-items:center;flex:none;
+  background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:800;letter-spacing:.04em
+}
+.ontology-avatar.imported{background:transparent;box-shadow:inset 0 0 0 1.5px currentColor;color:var(--k-op)}
+.ontology-copy{min-width:0}
+.ontology-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650;color:var(--ink)}
+.ontology-meta,.ontology-match{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:var(--muted)}
+.ontology-match{color:var(--accent);margin-top:2px}
+.ontology-origin{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
 
 /* Empty states */
 .empty-state{margin:auto;padding:32px 28px;text-align:center;color:var(--muted);max-width:360px}
@@ -262,6 +292,8 @@ button.danger:hover:not(:disabled){background:var(--danger-soft);color:var(--dan
 .graph-node:hover rect{stroke:var(--accent);stroke-width:2.25}
 .graph-node:focus-visible rect{stroke:var(--focus);stroke-width:3}
 .graph-node.selected rect{stroke:var(--accent);stroke-width:2.75;fill:var(--accent-soft);filter:drop-shadow(0 6px 16px color-mix(in srgb,var(--accent) 32%,transparent))}
+.graph-node.search-match:not(.selected) rect{stroke:var(--focus);stroke-width:2.75;fill:var(--warn-soft)}
+.graph-node.external-context rect{fill:var(--k-op-soft);stroke:var(--k-op);stroke-width:2.25;stroke-dasharray:5 4}
 .graph-node.imported rect{stroke-dasharray:6 4}
 .graph-node text{pointer-events:none}
 .graph-node-label{fill:var(--ink);font:600 13.5px/1 var(--sans)}
@@ -279,6 +311,57 @@ button.danger:hover:not(:disabled){background:var(--danger-soft);color:var(--dan
   background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--line);box-shadow:var(--shadow-sm);pointer-events:none
 }
 .canvas-actions .icon-only{width:30px;padding:0}
+
+/* Ontology overview and scoped hierarchy */
+.ontology-map .ontology-workspace rect{
+  fill:var(--ink);stroke:var(--ink);filter:drop-shadow(0 10px 22px var(--shadow-c))
+}
+.ontology-map .ontology-workspace .graph-node-label{fill:var(--panel)}
+.ontology-map .ontology-workspace .ontology-eyebrow{fill:var(--focus)}
+.ontology-map .ontology-workspace .ontology-node-meta{fill:color-mix(in srgb,var(--panel) 70%,transparent)}
+.ontology-hub rect{fill:var(--panel);stroke:var(--accent);stroke-width:2}
+.ontology-hub:hover rect,.ontology-hub:focus-visible rect{fill:var(--accent-soft);stroke-width:3.25}
+.ontology-eyebrow{fill:var(--muted);font:800 9.5px/1 var(--sans);letter-spacing:.08em;pointer-events:none}
+.ontology-node-meta{fill:var(--muted);font:500 11px/1 var(--sans);pointer-events:none}
+.ontology-spoke rect{fill:var(--panel);stroke:var(--line-strong);stroke-width:1.25;filter:drop-shadow(0 2px 5px rgba(16,24,40,.1))}
+.ontology-spoke-value{fill:var(--ink);font:750 15px/1 var(--sans);pointer-events:none}
+.ontology-spoke-label{fill:var(--muted);font:600 9.5px/1 var(--sans);pointer-events:none}
+.ontology-workspace-edge{stroke:var(--line-strong);stroke-width:1.8;opacity:.7}
+.ontology-spoke-edge{stroke:var(--line-strong);stroke-width:1.2;opacity:.7}
+.ontology-connection{stroke:var(--k-op);stroke-width:2.3;stroke-dasharray:7 6;opacity:.95}
+.ontology-edge-pill{fill:var(--panel)}
+.ontology-card-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;
+  padding:24px;align-content:start;width:100%;max-width:1120px;margin:0 auto
+}
+.ontology-card{
+  display:flex;flex-direction:column;min-width:0;padding:18px;border:1px solid var(--line);
+  border-radius:var(--r-lg);background:var(--panel);box-shadow:var(--shadow-sm)
+}
+.ontology-card h2{margin:12px 0 4px;font-size:18px;line-height:1.25}
+.ontology-card-iri{margin:0;color:var(--muted);font:11px/1.5 var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ontology-card-counts{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:18px 0}
+.ontology-card-counts span{padding:9px 6px;border-radius:var(--r);background:var(--panel-2);color:var(--muted);font-size:11px;text-align:center}
+.ontology-card-counts b{display:block;color:var(--ink);font-size:18px;font-variant-numeric:tabular-nums}
+.ontology-card-match{margin:0 0 10px;color:var(--accent);font-size:12px}
+.ontology-card .primary{margin-top:auto}
+.ontology-card-links{margin-top:10px;color:var(--muted);font-size:11.5px;text-align:center}
+.ontology-hierarchy .graph-node-label{font-size:13px}
+.hierarchy-list{width:min(920px,100%);margin:0 auto;padding:22px;display:grid;gap:4px;align-content:start}
+.hierarchy-row{
+  --indent:min(calc(var(--depth) * 22px),264px);
+  width:100%;display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:10px;align-items:center;
+  min-height:48px;margin-left:var(--indent);width:calc(100% - var(--indent));padding:7px 10px;
+  border:1px solid transparent;border-radius:var(--r);background:transparent;box-shadow:none;text-align:left
+}
+.hierarchy-row:hover:not(:disabled){background:var(--panel);border-color:var(--line);color:inherit}
+.hierarchy-row.selected{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+.hierarchy-row.match:not(.selected){background:var(--warn-soft);border-color:color-mix(in srgb,var(--focus) 55%,transparent)}
+.hierarchy-row .external-badge{background:var(--k-op-soft);color:var(--k-op)}
+.hierarchy-branch{width:12px;height:18px;border-left:1px solid var(--line-strong);border-bottom:1px solid var(--line-strong);border-radius:0 0 0 5px}
+.hierarchy-label{min-width:0}
+.hierarchy-label b,.hierarchy-label code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hierarchy-label code{margin-top:2px;padding:0;background:none;color:var(--muted);font-size:11px}
 
 /* Relation list */
 .relation-list{padding:22px;max-width:880px;margin:0 auto;width:100%}

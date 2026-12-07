@@ -28,6 +28,8 @@ GitHub Pages project path.
 
 Opening [site/index.html](site/index.html) directly is useful for local review, but a static server is the
 recommended path because Web Workers and some browser security capabilities are origin-sensitive.
+When reviewing from `localhost`, append `?local-preview=1` to bypass deployed sign-in without enabling
+cloud access or uploading data.
 
 ## MVP features
 
@@ -47,6 +49,10 @@ recommended path because Web Workers and some browser security capabilities are 
 - Module, combined, selected-branch and whole-workspace exports.
 - Interactive relationship graph: parents above, children below, wrapped labels, pan, zoom,
   draggable nodes with per-entity remembered layouts, and keyboard equivalents.
+- Workspace-level ontology map: modules and imports appear as hubs with class, property and
+  individual spokes. Opening a hub scopes navigation and class hierarchy to that ontology only.
+- Ontology-aware search: a term such as a class label resolves to the source ontology containing it,
+  even when that entity is outside the first navigator page.
 - Hierarchy breadcrumb, pinned and recent entities, resizable panels and a keyboard-driven
   command palette (`Ctrl K`).
 - System, light and dark themes.
