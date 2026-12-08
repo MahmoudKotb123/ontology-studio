@@ -21,6 +21,62 @@ const appPath = process.env.ONTOLOGY_APP_SOURCE
 const vendorPath = resolve(root, "site", "vendor", "n3.min.js");
 const htmlPath = resolve(root, "site", "index.html");
 const fixture = (name) => readFileSync(resolve(root, "fixtures", name), "utf8");
+const SYNTHETIC_WORKSPACE_SOURCES = {
+  "main": `@prefix syn: <https://ontology.example/synthetic/> .
+@prefix core: <https://ontology.example/core/> .
+@prefix product: <https://ontology.example/product/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://ontology.example/synthetic.owl> a owl:Ontology ;
+  rdfs:label "Synthetic Main"@en ;
+  owl:imports <https://ontology.example/core.owl>, <https://ontology.example/product.owl>,
+    <https://ontology.example/product-values.owl>, <https://ontology.example/missing.owl> .
+syn:ExampleProduct a owl:Class ; rdfs:label "Example product"@en ;
+  rdfs:subClassOf product:SoftDrink, core:Brand .
+syn:ExampleProductZero a owl:Class ; rdfs:label "Example product zero"@en ; rdfs:subClassOf syn:ExampleProduct .
+syn:Pack a owl:Class ; rdfs:label "Pack"@en ;
+  rdfs:subClassOf core:CommercialProduct, <https://ontology.example/external/PackagingConcept> .
+syn:hasPackage a owl:ObjectProperty ; rdfs:label "has package"@en ;
+  rdfs:domain syn:ExampleProduct ; rdfs:range syn:Pack .`,
+  "core": `@prefix core: <https://ontology.example/core/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://ontology.example/core.owl> a owl:Ontology ; rdfs:label "Synthetic Shared Core"@en .
+core:CommercialProduct a owl:Class ; rdfs:label "Commercial product"@en .
+core:Brand a owl:Class ; rdfs:label "Brand"@en ; rdfs:subClassOf core:CommercialProduct .`,
+  "product": `@prefix core: <https://ontology.example/core/> .
+@prefix product: <https://ontology.example/product/> .
+@prefix value: <https://ontology.example/product/value/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://ontology.example/product.owl> a owl:Ontology ;
+  rdfs:label "Synthetic Product TBox"@en ; owl:imports <https://ontology.example/core.owl> .
+product:SoftDrink a owl:Class ; rdfs:label "Soft drink"@en ; rdfs:subClassOf core:CommercialProduct .
+product:FlavouredSoftDrink a owl:Class ; rdfs:label "Flavoured soft drink"@en ; rdfs:subClassOf product:SoftDrink .
+product:Cola a owl:Class ; rdfs:label "Cola"@en ; rdfs:subClassOf product:FlavouredSoftDrink .
+product:hasFlavour a owl:ObjectProperty ; rdfs:label "has flavour"@en ;
+  rdfs:domain product:SoftDrink ; rdfs:range value:Flavour .`,
+  "values": `@prefix value: <https://ontology.example/product/value/> .
+@prefix core: <https://ontology.example/core/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+<https://ontology.example/product-values.owl> a owl:Ontology ; rdfs:label "Synthetic Product Values"@en .
+value:ProductVocabulary a skos:ConceptScheme ; skos:prefLabel "Product value vocabulary"@en .
+value:Flavour a skos:Concept ; skos:prefLabel "Flavour"@en ; skos:inScheme value:ProductVocabulary ; skos:notation "FLV" ; skos:altLabel "Taste profile"@en .
+value:Cola a skos:Concept ; skos:prefLabel "Cola"@en ; skos:altLabel "Cola flavour"@en ; skos:notation "COL" ; skos:broader value:Flavour ; skos:related core:Brand ; skos:inScheme value:ProductVocabulary .
+value:Cherry a skos:Concept ; skos:prefLabel "Cherry"@en ; skos:notation "CHR" ; skos:broader value:Flavour ; skos:related value:Cola ; skos:inScheme value:ProductVocabulary .
+value:Vanilla a skos:Concept ; skos:prefLabel "Vanilla"@en ; skos:notation "VAN" ; skos:broader value:Flavour ; skos:inScheme value:ProductVocabulary .
+value:Package a skos:Concept ; skos:prefLabel "Package"@en ; skos:notation "PKG" ; skos:inScheme value:ProductVocabulary .
+value:GlassBottle a skos:Concept ; skos:prefLabel "Glass bottle"@en ; skos:notation "GBL" ; skos:broader value:Package ; skos:inScheme value:ProductVocabulary .
+value:Can a skos:Concept ; skos:prefLabel "Can"@en ; skos:notation "CAN" ; skos:broader value:Package ; skos:inScheme value:ProductVocabulary .
+value:PetBottle a skos:Concept ; skos:prefLabel "PET bottle"@en ; skos:altLabel "Plastic bottle"@en ; skos:notation "PET" ; skos:broader value:Package ; skos:inScheme value:ProductVocabulary .`,
+  "unsupported-abox": `@prefix ex: <https://ontology.example/unsupported/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+ex:Unsupported a owl:Ontology .
+_:anonymousStock rdf:type owl:NamedIndividual, ex:UnsupportedIndividual ; ex:quantity 10 .`,
+};
 const a = makeAsserts("ontology-studio");
 
 const productBytes = [
@@ -47,6 +103,7 @@ const tempDir = mkdtempSync(join(tmpdir(), "ontology-studio-tests-"));
 const harnessPath = join(tempDir, "test-app.html");
 writeFileSync(harnessPath, `<!doctype html><html><body>
   <div id="app"></div><div id="tooltip" hidden></div><div id="toasts"></div>
+  <dialog id="modal"><form method="dialog" class="modal-shell"><h2 id="modal-title"></h2><div id="modal-body"></div><footer id="modal-actions"></footer></form></dialog>
   <script type="application/json" id="built-in-presets">${builtInPresets}</script>
   <script>${combinedScript.replace(/<\/script/gi, "<\\/script")}</script>
 </body></html>`);
@@ -68,6 +125,7 @@ try {
     "nextIri",
     "createZip",
     "readZip",
+    "curie",
     "setEntityAnnotation",
     "ontologySourceModels",
     "visibleOntologies",
@@ -75,9 +133,20 @@ try {
     "visibleEntities",
     "entityEditableInScope",
     "entityTypesInSource",
+    "vocabularyEntities",
+    "inspectImportSources",
+    "importSources",
+    "defaultListLayout",
+    "fitGraphView",
+    "navigationUrl",
+    "selectOntology",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
+  a.ok("Vocabulary view is registered in the application shell", /data-view="Vocabulary"/.test(originalHtml));
+  a.ok("mobile Browse, Canvas and Details regions are registered", /data-mobile-region="browse"[\s\S]*data-mobile-region="canvas"[\s\S]*data-mobile-region="details"/.test(originalHtml));
+  a.ok("application shell carries no CCH brand logo reference", !/cchbc|coca-cola hbc|#E41E2B/i.test(originalHtml));
+  a.ok("application styles carry no CCH brand palette or logo selector", !/cchbc|cch-logo|#E41E2B/i.test(readFileSync(resolve(root, "site", "src", "styles.css"), "utf8")));
 
   const parsed = app.parseTurtle(fixture("valid-roundtrip.ttl"), "https://example.org/ontology/");
   if (!parsed?.ok) console.error("PARSE_RESULT", parsed);
@@ -191,6 +260,118 @@ cc:Referenced rdfs:label "Referenced only"@en .
   app.state.listLimit = 300;
   app.state.search = "";
   app.state.selectedOntology = null;
+
+  const scopedProject = JSON.stringify(app.state.project);
+  const synthetic = app.createWorkspace({ title: "Synthetic multi-source workspace", baseIRI: "https://ontology.example/synthetic/" });
+  synthetic.modules[0].name = "synthetic-main";
+  synthetic.modules[0].text = SYNTHETIC_WORKSPACE_SOURCES.main;
+  synthetic.prefixes = {
+    ...synthetic.prefixes,
+    syn: "https://ontology.example/synthetic/",
+    core: "https://ontology.example/core/",
+    product: "https://ontology.example/product/",
+    value: "https://ontology.example/product/value/",
+  };
+  synthetic.imports = [
+    { id: "synthetic-core", name: "synthetic-core.ttl", text: SYNTHETIC_WORKSPACE_SOURCES.core, editable: false, url: "https://ontology.example/core.owl" },
+    { id: "synthetic-product", name: "synthetic-product.ttl", text: SYNTHETIC_WORKSPACE_SOURCES.product, editable: false, url: "https://ontology.example/product.owl" },
+    { id: "synthetic-values", name: "synthetic-values.ttl", text: SYNTHETIC_WORKSPACE_SOURCES.values, editable: false, url: "https://ontology.example/product-values.owl" },
+  ];
+  app.state.project = synthetic;
+  app.loadAllStores();
+  const syntheticOverview = app.ontologySourceModels();
+  const coreModel = syntheticOverview.models.find((model) => model.id === "synthetic-core");
+  const productModel = syntheticOverview.models.find((model) => model.id === "synthetic-product");
+  const valueModel = syntheticOverview.models.find((model) => model.id === "synthetic-values");
+  a.eq("synthetic workspace keeps OWL class totals separate", productModel?.classes, 3);
+  a.eq("synthetic workspace counts SKOS concepts separately", valueModel?.concepts, 8);
+  a.eq("synthetic workspace counts SKOS concept schemes separately", valueModel?.conceptSchemes, 1);
+  a.eq("synthetic workspace classifies a value vocabulary by role", valueModel?.role.id, "value-vocabulary");
+  a.eq("synthetic workspace classifies content modules distinctly", productModel?.role.id, "imported-ontology");
+  a.ok("source-imported prefixes compact full IRIs", app.curie("https://ontology.example/product/value/PetBottle") === "value:PetBottle");
+  a.ok("ontology map reports unresolved OWL imports", syntheticOverview.unresolved.some((item) =>
+    item.sourceId === app.state.project.modules[0].id && item.targetIri.endsWith("/missing.owl")
+  ));
+  a.ok("ontology map identifies unloaded external reference terms", syntheticOverview.unresolved.some((item) =>
+    item.reason === "External dependency not loaded" && item.targetIri.endsWith("/PackagingConcept")
+  ));
+  const productCoreLink = syntheticOverview.links.find((link) => link.sourceId === "synthetic-product" && link.targetId === "synthetic-core");
+  a.ok("ontology map aggregates repeated source-pair links", productCoreLink?.count > 1 && productCoreLink.relations.length >= 2);
+  a.ok("ontology link evidence groups assertions by predicate", productCoreLink?.evidence.every((item) => item.count > 0 && item.assertions.length > 0));
+  const productPairCount = syntheticOverview.links.filter((link) => link.sourceId === "synthetic-product" || link.targetId === "synthetic-product").length;
+  a.eq("source-pair connections are not raw assertion volume", productModel?.connections, productPairCount);
+  const vocabularyCoreLink = syntheticOverview.links.find((link) => link.sourceId === "synthetic-values" && link.targetId === "synthetic-core");
+  a.ok("SKOS assertions participate in source-link evidence", vocabularyCoreLink?.relations.includes("skos:related"));
+
+  app.state.selectedOntology = "synthetic-values";
+  app.state.mode = "Vocabulary";
+  app.state.search = "";
+  app.state.listLimit = 4;
+  const boundedVocabulary = app.vocabularyEntities();
+  a.eq("large-vocabulary list remains bounded in the DOM", boundedVocabulary.rows.length, 4);
+  a.eq("bounded vocabulary still reports the complete concept denominator", boundedVocabulary.concepts, 8);
+  a.eq("bounded vocabulary still reports the complete scheme denominator", boundedVocabulary.schemes, 1);
+  a.ok("bounded vocabulary reports collapsed entries", boundedVocabulary.truncated > 0);
+  app.state.search = "Plastic bottle";
+  a.eq("SKOS alternate labels are searchable", app.vocabularyEntities().rows.map((entity) => entity.label), ["PET bottle"]);
+  app.state.search = "PET";
+  a.eq("SKOS notation is searchable", app.vocabularyEntities().rows.map((entity) => entity.label), ["PET bottle"]);
+  app.state.selected = "https://ontology.example/product/value/PetBottle";
+  app.state.search = "Cherry";
+  a.ok("filtered vocabulary keeps the selected concept visible", app.vocabularyEntities().rows.some((entity) => entity.iri === app.state.selected));
+  app.state.selected = null;
+  app.state.search = "";
+  app.state.listLimit = 300;
+
+  a.eq("dense ontology overviews default to list mode", app.defaultListLayout("overview", { models: Array.from({ length: 9 }), links: [], unresolved: [] }), true);
+  a.eq("small ontology overviews preserve graph readability choice", app.defaultListLayout("overview", { models: Array.from({ length: 2 }), links: [], unresolved: [] }), false);
+  a.eq("broad class hierarchies default to list mode", app.defaultListLayout("hierarchy", { classCount: 65 }), true);
+  a.eq("broad vocabularies default to list mode", app.defaultListLayout("vocabulary", { total: 25 }), true);
+  const fitted = app.fitGraphView({
+    nodes: new Map([
+      ["a", { x: 0, y: 0, w: 200, h: 70 }],
+      ["b", { x: 3000, y: 0, w: 200, h: 70 }],
+    ]),
+  }, 800, 500);
+  a.ok("graph fitting preserves a measured readable scale ceiling", fitted.w <= 800 * 1.25);
+
+  const importBefore = JSON.stringify(app.state.project);
+  const mixedImport = [
+    { name: "supported-new.ttl", text: "@prefix ex: <https://ontology.example/new/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<https://ontology.example/new.owl> a owl:Ontology .\nex:Supported a owl:Class ." },
+    { name: "unsupported-abox.ttl", text: SYNTHETIC_WORKSPACE_SOURCES["unsupported-abox"] },
+  ];
+  const blocked = await app.importSources(mixedImport);
+  a.eq("mixed import waits for explicit recovery", blocked, false);
+  a.eq("failed import leaves the workspace byte-stable", JSON.stringify(app.state.project), importBefore);
+  const retainedReview = app.state.importSession;
+  a.ok("failed import inventory names the unsupported file", retainedReview?.rows.some((row) =>
+    row.name === "unsupported-abox.ttl" && row.status === "unsupported"
+  ));
+  const importsBeforePartial = app.state.project.imports.length;
+  if (retainedReview) await app.importSources(retainedReview.candidates, "import", { allowPartial: true });
+  a.eq("explicit supported-files choice imports only the parsed source", app.state.project.imports.length, importsBeforePartial + 1);
+
+  app.state.selectedOntology = "synthetic-values";
+  app.state.selected = "https://ontology.example/product/value/PetBottle";
+  app.state.mode = "Vocabulary";
+  app.state.layout = "list";
+  app.state.search = "PET";
+  app.state.mobileRegion = "details";
+  const url = new URL(app.navigationUrl());
+  a.eq("navigation URL carries ontology scope", url.searchParams.get("ontology"), "synthetic-values");
+  a.eq("navigation URL carries the selected entity", url.searchParams.get("entity"), "https://ontology.example/product/value/PetBottle");
+  a.eq("navigation URL carries the active view", url.searchParams.get("view"), "Vocabulary");
+  a.eq("navigation URL carries search", url.searchParams.get("q"), "PET");
+  a.eq("navigation URL carries mobile region", url.searchParams.get("region"), "details");
+
+  app.state.project = JSON.parse(scopedProject);
+  app.state.importSession = null;
+  app.state.selected = null;
+  app.state.selectedOntology = null;
+  app.state.search = "";
+  app.state.mode = "TBox";
+  app.state.layout = "graph";
+  app.loadAllStores();
 
   const expression = app.parseManchester("ex:Vehicle and ex:hasPart some ex:Battery");
   a.eq("Manchester parser respects conjunction", expression.op, "and");

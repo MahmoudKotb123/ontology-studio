@@ -7,28 +7,75 @@ import { join, resolve } from "node:path";
 const root = resolve(".");
 const sourcePath = resolve(root, "site", "src", "app.js");
 const source = readFileSync(sourcePath, "utf8");
-const oldText = "return { ok: unsupported.length === 0, unsupported, blankCount: blankSubjects.size };";
-const newText = "return { ok: true, unsupported, blankCount: blankSubjects.size };";
-
-const matches = source.split(oldText).length - 1;
-assert.equal(matches, 1, "blank-node mutation target must occur exactly once");
-const mutant = source.replace(oldText, newText);
-assert.notEqual(mutant, source, "blank-node mutation must change the source");
-
 const temp = mkdtempSync(join(tmpdir(), "ontology-studio-mutation-"));
-const mutantPath = join(temp, "app-mutant.js");
-writeFileSync(mutantPath, mutant);
-
 try {
-  const result = spawnSync(process.execPath, ["tests/ontology-studio.test.mjs"], {
-    cwd: root,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ONTOLOGY_APP_SOURCE: mutantPath },
-    encoding: "utf8",
-  });
-  const output = `${result.stdout || ""}${result.stderr || ""}`;
-  assert.equal(result.status, 1, "the test runner must exit as a test failure for this mutant");
-  assert.match(output, /anonymous ABox blank node is blocked/, "the suite must kill the anonymous-ABox mutant by the named assertion");
-  console.log("ontology-studio mutation: killed 1/1 · survived 0 · unapplied 0");
+  const mutants = [
+    {
+      name: "anonymous blank node allowed",
+      oldText: "return { ok: unsupported.length === 0, unsupported, blankCount: blankSubjects.size };",
+      newText: "return { ok: true, unsupported, blankCount: blankSubjects.size };",
+      assertion: /anonymous ABox blank node is blocked/,
+    },
+    {
+      name: "SKOS concepts counted as zero",
+      oldText: "concepts: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(SKOS_CONCEPT)).length,",
+      newText: "concepts: 0,",
+      assertion: /synthetic workspace counts SKOS concepts separately/,
+    },
+    {
+      name: "vocabulary list unbounded",
+      oldText: "const rows = entities.slice(0, state.listLimit);",
+      newText: "const rows = [...entities];",
+      assertion: /large-vocabulary list remains bounded in the DOM/,
+    },
+    {
+      name: "dense ontology layout always lists",
+      oldText: "|| (data.models?.length || 0) > 8",
+      newText: "|| true",
+      assertion: /small ontology overviews preserve graph readability choice/,
+    },
+    {
+      name: "graph fit ignores readable scale ceiling",
+      oldText: "const scale = Math.min(Math.max((maxX - minX) / width, (maxY - minY) / height, 1), 1.25);",
+      newText: "const scale = Math.max((maxX - minX) / width, (maxY - minY) / height, 1);",
+      assertion: /graph fitting preserves a measured readable scale ceiling/,
+    },
+    {
+      name: "mixed imports auto-commit",
+      oldText: "if (review.blocking.length && !allowPartial) {",
+      newText: "if (false && !allowPartial) {",
+      assertion: /mixed import waits for explicit recovery/,
+    },
+  ];
+  let killed = 0;
+  let survived = 0;
+  let unapplied = 0;
+  for (const [index, mutation] of mutants.entries()) {
+    const matches = source.split(mutation.oldText).length - 1;
+    if (matches !== 1) {
+      console.error(`${mutation.name}: mutation target matched ${matches} times`);
+      unapplied += 1;
+      continue;
+    }
+    const mutantPath = join(temp, `app-mutant-${index}.js`);
+    const mutant = source.replace(mutation.oldText, mutation.newText);
+    assert.notEqual(mutant, source, `${mutation.name} must alter the product`);
+    writeFileSync(mutantPath, mutant);
+    const result = spawnSync(process.execPath, ["tests/ontology-studio.test.mjs"], {
+      cwd: root,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", ONTOLOGY_APP_SOURCE: mutantPath },
+      encoding: "utf8",
+    });
+    const output = `${result.stdout || ""}${result.stderr || ""}`;
+    if (result.status === 1 && mutation.assertion.test(output)) killed += 1;
+    else {
+      survived += 1;
+      console.error(`${mutation.name}: survived or was killed by an unrelated failure\n${output}`);
+    }
+  }
+  assert.equal(unapplied, 0, "every planned mutation must apply");
+  assert.equal(survived, 0, "every applied mutation must be killed by its named assertion");
+  console.log(`ontology-studio mutation: killed ${killed}/${mutants.length} · survived ${survived} · unapplied ${unapplied}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

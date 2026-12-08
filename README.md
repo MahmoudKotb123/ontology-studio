@@ -57,6 +57,12 @@ cloud access or uploading data.
   command palette (`Ctrl K`).
 - System, light and dark themes.
 - Keyboard, reduced-motion, focus and graph/list accessibility alternatives.
+- A dedicated Vocabulary view for SKOS concept schemes, concepts, alternate labels, notations
+  and asserted broader, narrower, related and in-scheme navigation.
+- Aggregated ontology-source relationships with inspectable assertion evidence and explicit
+  unresolved-import status.
+- URL-backed ontology/entity/view/search state with browser Back and Forward restoration.
+- Focused Browse, Canvas and Details navigation on mobile and no-CORS import recovery inventory.
 
 ## Important limits
 
@@ -67,6 +73,8 @@ cloud access or uploading data.
   download/import instead of routing content through an untrusted proxy.
 - Anonymous ABox individuals and unsupported blank-node patterns are blocking findings.
 - Curated URLs are release-pinned; upgrades require a deliberate import action and review.
+- CCH ontology content can be loaded as ordinary workspace data. The product shell intentionally
+  contains no CCH logo, CCH colour palette or CCH font.
 
 ## Testing
 

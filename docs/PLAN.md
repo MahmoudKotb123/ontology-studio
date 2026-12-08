@@ -816,3 +816,249 @@ The MVP is complete when a user can:
 - Undo, save, recover and export.
 - Reopen an exported project without semantic drift.
 - See clear structural findings and explicit `No reasoner was run`.
+
+## 24. CCH workspace UI/UX and visual-quality plan
+
+This is the post-MVP product plan for making the app work well with the real CCH ontology
+suite. It is based on a workspace containing local modules, imported dependencies, OWL
+classes and a large product SKOS vocabulary. The goal is a calm, dependable authoring tool,
+not a marketing dashboard or a generic AI product interface.
+
+### 24.1 Browsable SKOS concepts and concept schemes
+
+Add a **Vocabulary** view when an ontology source contains SKOS concepts or schemes.
+
+- Count concepts and schemes separately from TBox classes, ABox individuals and RBox
+  properties.
+- Browse schemes, concepts, preferred labels, alternate labels, notations and definitions.
+- Show `broader`, `narrower`, `related` and `inScheme` navigation.
+- Search across labels, alternate labels, notation, CURIE and IRI.
+- Default large vocabularies to a virtualized list or tree rather than a graph.
+- Offer Graph only for a selected concept's bounded neighbourhood.
+- Preserve keyboard selection and reveal the selected concept when filters change.
+
+Done when every concept in the CCH product value vocabulary is counted, searchable and
+selectable without rendering the full vocabulary in the DOM.
+
+### 24.2 Ontology map semantics and scaling
+
+Replace raw assertion counts with relationship summaries that a person can interpret.
+
+- Aggregate repeated assertions between a source pair.
+- Distinguish `owl:imports`, asserted cross-ontology references and unresolved dependencies.
+- Put each aggregate edge behind an expandable evidence list containing predicate, count and
+  source assertions.
+- Do not represent instance-like or vocabulary-reference volume as ontology complexity.
+- Identify ontology stubs, metadata-only modules, value vocabularies and content-bearing
+  modules with distinct, readable labels.
+- Use source-level status rather than making every ontology card equally prominent.
+
+Done when a dense CCH workspace shows a small number of meaningful connections and the
+assertion count can be inspected without dominating the map.
+
+### 24.3 Readable graph strategy
+
+Treat graph readability as more important than fitting every visible node into one viewport.
+
+- Enforce a minimum readable graph scale; never shrink labels below the usable text threshold
+  simply to make the whole graph fit.
+- Default the ontology overview to a card/list layout when it exceeds the readable graph
+  threshold.
+- Default broad TBox hierarchies to list/tree mode.
+- Keep Graph mode for a selected entity or a bounded local neighbourhood.
+- Add **Focus selection** alongside Fit, Zoom and Reset.
+- Cluster large ontology sets by source role or domain when useful.
+- Offer grouped expansion such as “12 more children” instead of rendering every child.
+
+Done when the unmodified CCH overview is navigable without zooming until labels are readable,
+and the selected-content graph still supports pan, zoom, keyboard movement and list fallback.
+
+### 24.4 Compact namespace and dependency display
+
+- Import prefix mappings from Turtle rather than repeatedly displaying full IRIs.
+- Automatically display `cch:`, `cco:`, `skos:` and other declared prefixes in navigator and
+  graph content.
+- Keep the full IRI available in details, copy actions and an expandable or focusable label.
+- Mark unresolved external terms as `External dependency not loaded`.
+- Offer a direct action to locate, import or inspect the missing dependency.
+- Preserve full source IRI in exports and semantic data; compact display must not modify RDF.
+
+Done when common CCH and CCO terms are readable in-place and the user can distinguish a
+compact display label from an unavailable dependency.
+
+### 24.5 Mobile and narrow-screen shell
+
+Replace the current vertically stacked three-pane layout with a focused mobile flow.
+
+- Provide three mobile regions: **Browse**, **Canvas** and **Details**.
+- Put Details in a bottom sheet or full-height drawer with an obvious close action.
+- Default dense ontology and vocabulary content to list/tree mode on narrow screens.
+- Move New, Reset, Cloud, Import and secondary global actions into an overflow or Workspace
+  menu.
+- Keep one visible primary action for the current context.
+- Make main touch targets at least 44 CSS pixels and avoid precision-only icon controls.
+- Keep the status bar compact; it must not obscure focused content or consume the working area.
+- Preserve the selected entity and filters when moving among Browse, Canvas and Details.
+
+Done when the core browse-select-inspect flow is usable at 375 px and 390 px without
+horizontal scrolling or a long duplicated page.
+
+### 24.6 Predictable navigation
+
+- Represent ontology, entity, view, display mode and active search in the URL.
+- Support browser Back and Forward with preserved scroll position and filter state.
+- Generate shareable links for the selected ontology/entity where the local workspace permits
+  it.
+- Use consistent breadcrumbs: Workspace → Ontology → Entity.
+- Keep the final label visible; disclose truncation through wrapping or an operable expansion.
+
+Done when a user can move from ontology overview to an entity, use browser Back, and return to
+the same workspace context without reconstructing it manually.
+
+### 24.7 Recoverable, explainable import flow
+
+Keep multi-file imports atomic, but make failure recovery visible and actionable.
+
+- Add a pre-commit inventory with one row per file.
+- Show status: parsed, dependency missing, unsupported construct, malformed, or duplicate.
+- Preserve selected files and pasted text after failure.
+- Offer **Remove failing file and retry** and **Import supported files only** as explicit choices.
+- Explain the consequence of excluding a file, including broken or unresolved imports.
+- Never auto-ignore a failed file.
+- Keep workspace rollback behavior unchanged.
+- Show parse progress per file and a final transaction result.
+
+Done when one unsupported CCH dependency reports exactly which file failed, leaves the
+workspace unchanged, and offers a clear recovery path without requiring the user to reselect
+all files.
+
+### 24.8 Authoring form and dialog quality
+
+- Add a focusable error summary for multi-field failures and an inline error beside each field.
+- Connect errors to fields with `aria-describedby` and `aria-invalid`.
+- Preserve entered values after every failed submission.
+- Validate most fields on blur, not on the first keystroke.
+- Warn before closing a dialog with changed, unsaved form values; do not warn when untouched.
+- Disable only controls for an operation currently in flight.
+- Restore focus to the opener after close, or to the next logical control if it no longer
+  exists.
+- State the semantic consequence before destructive or identity-changing confirmations.
+
+Done when invalid data is recoverable without re-entry and every modal can be completed,
+cancelled or corrected with the keyboard.
+
+### 24.9 Restrained visual system
+
+The redesign should feel well made, product-specific and stable. Avoid visual conventions
+that read as generic AI output or as a decorative concept mock-up.
+
+#### Character
+
+- Calm, editorial workbench rather than futuristic dashboard.
+- Clear information hierarchy over visual effects.
+- Dense where the work is dense; spacious where text and decisions need attention.
+- Consistent native-feeling controls with one visual language.
+- No decorative glow, excessive glass blur, gradient overload, floating gradient blobs,
+  oversized rounded cards, random sparkles, or “AI assistant” motifs.
+- No animation without a navigation, state or loading meaning.
+
+#### Structure
+
+- Retain a simple app shell: compact header, navigator, canvas, details panel and status bar.
+- Use a consistent 4/8 px spacing scale.
+- Limit border radii to a small system: compact control, standard panel and dialog.
+- Use elevation only to separate overlays, not every surface.
+- Keep typography close to the existing system UI; use a single measured type scale.
+- Use monospaced text only for IRIs, CURIEs, Turtle and numeric identifiers.
+- Keep graph labels, relation labels, long IDs and body copy on separate typographic levels.
+- Use list/table alignment to make large content scannable rather than adding more cards.
+
+#### Product identity
+
+- Do not apply CCH branding to this application.
+- Do not ship a CCH logo, CCH colour palette, CCH fonts or other organization-specific brand
+  assets in the product shell, authentication screen, exports or supporting views.
+- Keep the existing neutral Ontology Studio identity, product typography and technical colour
+  system.
+- Workspace labels and imported ontology content may name CCH data without turning the
+  application itself into a branded CCH product.
+- Preserve equal-quality system, light and dark themes; colour must never be the only state cue.
+
+#### Controls and states
+
+- One primary action per screen or dialog.
+- Destructive actions use the same danger treatment everywhere and remain visually separated.
+- Hover, focus, selected, disabled, busy, success, warning and error states must remain
+  distinguishable in both themes.
+- Use SVG icons from one consistent family with consistent stroke weight.
+- Icon-only controls require accessible names; decorative icons remain hidden from assistive
+  technology.
+- Preserve existing keyboard and pressed state semantics.
+
+Done when the app remains recognizably Ontology Studio: neutral, technical and independent of
+CCH brand assets while handling CCH ontology content correctly.
+
+### 24.10 Realistic CCH regression fixture
+
+Keep a repeatable local review fixture representing:
+
+- The CCH main entry point and domain modules.
+- The shared core.
+- Product TBox and product value vocabulary.
+- A supported imported dependency set.
+- One deliberately unsupported import.
+- Large SKOS concept and concept-scheme counts.
+- Cross-ontology imports and unresolved dependency references.
+
+The fixture tests behavior, not production data publication:
+
+- SKOS concept and scheme totals match the parsed source.
+- Ontology relationship counts use aggregation rather than raw assertion volume.
+- Large sources open in list/tree mode and remain responsive.
+- Prefixes appear correctly and full IRIs remain available.
+- Unsupported imports roll back and provide per-file recovery.
+- Graph and List expose the same selected relationships.
+- Mobile Browse/Canvas/Details transitions preserve selection.
+- URL-backed Back/Forward restores state.
+- Dialog errors, focus restoration and unsaved-change handling work without a pointer.
+
+### 24.11 Delivery slices
+
+1. **Vocabulary and source model**
+   - Separate ontology, OWL and SKOS counts.
+   - Add scheme/concept indexes.
+   - Add virtualized vocabulary browsing.
+2. **Dense-workspace navigation**
+   - Aggregate ontology links.
+   - Add readable graph thresholds and list/tree defaults.
+   - Add compact namespace and unresolved-dependency states.
+3. **Navigation and recovery**
+   - URL-backed state.
+   - Mobile region navigation.
+   - Recoverable per-file import flow.
+   - Dialog and field-error behavior.
+4. **Visual refinement**
+   - Consolidate spacing, typography, colour and control tokens.
+   - Verify that the neutral Ontology Studio identity contains no CCH brand assets.
+   - Validate light and dark modes.
+5. **Verification**
+   - CCH fixture checks.
+   - Keyboard, reduced-motion, touch, responsive and graph/list parity.
+   - Visual review at 375, 768, 1024 and 1440 px.
+
+### 24.12 UI/UX definition of done
+
+The CCH workspace upgrade is complete when:
+
+- The large product vocabulary is visible and usable.
+- Dense ontology relationships remain interpretable without exposing raw assertion noise.
+- No important graph content is readable only after excessive zooming.
+- Mobile uses a focused single-context flow rather than a stacked desktop layout.
+- The user can recover from import and form failures without repeating work.
+- Navigation state survives Back/Forward and can be shared when appropriate.
+- The design looks intentionally restrained and product-specific, not generated from generic
+  AI-dashboard conventions.
+- The application contains no CCH logo, CCH brand palette or CCH font, while CCH workspace
+  content remains accurate and readable.
+- Keyboard, reduced-motion, contrast, touch-size and graph/list parity checks pass in both
+  light and dark themes.

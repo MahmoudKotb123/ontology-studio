@@ -64,10 +64,25 @@ function mixedFixture(size) {
   return lines.join("\n");
 }
 
+function vocabularyFixture(size) {
+  const lines = [
+    "@prefix value: <https://fixture.example/value/> .",
+    "@prefix owl: <http://www.w3.org/2002/07/owl#> .",
+    "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .",
+    "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .",
+    "<https://fixture.example/value.owl> a owl:Ontology ; rdfs:label \"Large value vocabulary\" .",
+    "value:Scheme a skos:ConceptScheme ; skos:prefLabel \"Large scheme\" .",
+  ];
+  for (let index = 0; index < size; index += 1) {
+    lines.push(`value:C_${index} a skos:Concept ; skos:prefLabel "Concept ${index}" ; skos:notation "N_${index}" ; skos:inScheme value:Scheme .`);
+  }
+  return lines.join("\n");
+}
+
 try {
   const app = loadApp(harness, [
     "state", "createWorkspace", "parseTurtle", "serializeTurtle", "loadAllStores",
-    "visibleEntities", "selectEntity", "runQualityChecks",
+    "visibleEntities", "selectEntity", "runQualityChecks", "vocabularyEntities",
   ], makeEnv(), { indexedDB: makeIdbStub(), quiet: true });
   const fixtures = [
     ["deep-narrow-hierarchy", deepFixture(500)],
@@ -107,10 +122,42 @@ try {
       outputBytes: Buffer.byteLength(serialized),
     });
   }
+  const vocabularyText = vocabularyFixture(1200);
+  const vocabularyProject = app.createWorkspace({ baseIRI: "https://fixture.example/value/" });
+  vocabularyProject.modules[0].text = vocabularyText;
+  app.state.project = vocabularyProject;
+  const vocabularyParse = time(() => app.parseTurtle(vocabularyText, vocabularyProject.baseIRI));
+  const vocabularyIndex = time(() => app.loadAllStores());
+  app.state.selectedOntology = vocabularyProject.modules[0].id;
+  app.state.mode = "Vocabulary";
+  app.state.search = "Concept 1179";
+  const vocabularySearch = time(() => app.vocabularyEntities());
+  const selectedConcept = vocabularySearch.value.rows[0]?.iri;
+  const vocabularySelection = selectedConcept
+    ? time(() => app.selectEntity(selectedConcept))
+    : { ms: 0 };
+  const vocabularyQc = time(() => app.runQualityChecks());
+  const vocabularySerialized = await app.serializeTurtle([...app.state.aggregate.values()].map((item) => item.quad), vocabularyProject.prefixes, vocabularyProject.baseIRI);
+  report.fixtures.push({
+    name: "large-skos-vocabulary",
+    bytes: Buffer.byteLength(vocabularyText),
+    quads: vocabularyParse.value.quads.length,
+    namedEntities: app.state.indexes.entities.size,
+    searchMatches: vocabularySearch.value.rows.length,
+    vocabularyConcepts: vocabularySearch.value.concepts,
+    renderedRows: vocabularySearch.value.rows.length,
+    qcFindings: vocabularyQc.value.counts.findings,
+    parseMs: Number(vocabularyParse.ms.toFixed(3)),
+    indexMs: Number(vocabularyIndex.ms.toFixed(3)),
+    searchMs: Number(vocabularySearch.ms.toFixed(3)),
+    selectionMs: Number(vocabularySelection.ms.toFixed(3)),
+    qcMs: Number(vocabularyQc.ms.toFixed(3)),
+    outputBytes: Buffer.byteLength(vocabularySerialized),
+  });
   const output = process.env.PERFORMANCE_REPORT;
   if (output) writeFileSync(output, JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify({ output: output || "stdout", fixtures: report.fixtures.map((item) => ({
-    name: item.name, quads: item.quads, parseMs: item.parseMs, qcMs: item.qcMs,
+    name: item.name, quads: item.quads, parseMs: item.parseMs, qcMs: item.qcMs, searchMs: item.searchMs,
   })) }, null, 2));
 } finally {
   rmSync(temp, { recursive: true, force: true });

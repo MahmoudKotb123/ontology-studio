@@ -19,10 +19,21 @@ const RDFS_DOMAIN = RDFS + "domain";
 const RDFS_RANGE = RDFS + "range";
 const SKOS_DEF = "http://www.w3.org/2004/02/skos/core#definition";
 const IAO_DEF = "http://purl.obolibrary.org/obo/IAO_0000115";
+const SKOS = "http://www.w3.org/2004/02/skos/core#";
+const SKOS_CONCEPT = SKOS + "Concept";
+const SKOS_SCHEME = SKOS + "ConceptScheme";
+const SKOS_PREF_LABEL = SKOS + "prefLabel";
+const SKOS_ALT_LABEL = SKOS + "altLabel";
+const SKOS_NOTATION = SKOS + "notation";
+const SKOS_BROADER = SKOS + "broader";
+const SKOS_NARROWER = SKOS + "narrower";
+const SKOS_RELATED = SKOS + "related";
+const SKOS_IN_SCHEME = SKOS + "inScheme";
 const ENTITY_TYPES = {
   TBox: [OWL + "Class"],
   RBox: [OWL + "ObjectProperty", OWL + "DatatypeProperty", OWL + "AnnotationProperty"],
   ABox: [OWL + "NamedIndividual"],
+  Vocabulary: [SKOS_CONCEPT, SKOS_SCHEME],
 };
 const TYPE_KIND = new Map([
   [OWL + "Class", "class"],
@@ -30,6 +41,8 @@ const TYPE_KIND = new Map([
   [OWL + "DatatypeProperty", "datatypeProperty"],
   [OWL + "AnnotationProperty", "annotationProperty"],
   [OWL + "NamedIndividual", "individual"],
+  [SKOS_CONCEPT, "concept"],
+  [SKOS_SCHEME, "conceptScheme"],
 ]);
 const CHARACTERISTICS = [
   [OWL + "FunctionalProperty", "Functional"],
@@ -105,6 +118,16 @@ const ACTION_HELP = {
   "dismiss-banner": ["Dismiss", "Hides this status banner. It does not undo what the banner reports.", "Dismiss a parser warning after reading it."],
   "layout-graph": ["Show graph", "Shows the selected entity's direct asserted relationships as a graph.", "Switch to the graph to see parents above and children below."],
   "layout-list": ["Show relationship list", "Shows the same direct asserted relationships as a grouped, screen-reader friendly list.", "Use the list to read every relationship with its predicate."],
+  "focus-selection": ["Focus selection", "Moves the graph to the selected entity at readable scale without fitting every other node.", "Focus PET bottle after a dense vocabulary graph opens."],
+  "copy-workspace-link": ["Copy workspace view link", "Copies source, entity, view, layout, search and mobile-region state into the current URL. The local or cloud workspace must also be available to the receiving browser.", "Open the copied link in a browser with the same IndexedDB workspace."],
+  "ontology-link-evidence": ["Connection evidence", "Shows the grouped asserted statements behind a source-to-source ontology connection.", "Inspect how a CCH module references a shared core class."],
+  "mobile-browse": ["Browse", "Shows the searchable source and entity navigator on narrow screens.", "Choose a concept source before opening the vocabulary canvas."],
+  "mobile-canvas": ["Canvas", "Shows the current graph or list without the navigator or details taking workspace space.", "Inspect a broad hierarchy in list mode at 375 px."],
+  "mobile-details": ["Details", "Shows identity, annotations and direct relationships for the current selection.", "Read the broader and in-scheme assertions for a selected concept."],
+  "import-show-review": ["Return to import review", "Shows the retained per-file parse inventory again.", "Review the unsupported file without selecting it again."],
+  "import-edit-selection": ["Edit import inputs", "Returns to retained pasted text and URL inputs while keeping the previous inventory available.", "Replace only the malformed file."],
+  "import-remove-failing": ["Remove failing and retry", "Explicitly removes files that failed review, then imports the remaining parsed sources atomically.", "Remove one unsupported ABox file and retry the supported Turtle file."],
+  "import-supported-only": ["Import supported files only", "Commits only the parsed candidates listed in this review. Failing files are named and are not silently ignored.", "Import the product vocabulary while leaving the unsupported dependency out."],
   "ontology-overview": ["All ontologies", "Returns from one ontology's hierarchy to the workspace map of ontology hubs and their interconnections.", "Return to the workspace map to compare local modules with imported ontologies."],
   "select-ontology": ["Open ontology", "Scopes the navigator and hierarchy canvas to the classes declared by this ontology source.", "Open the ontology containing Coca Cola instead of searching the whole workspace graph."],
   "copy": ["Copy", "Copies this value to the clipboard.", "Copy a full IRI to paste into a SPARQL query."],
@@ -160,6 +183,7 @@ let state = {
   selected: null,
   mode: "TBox",
   layout: "graph",
+  layoutManual: false,
   sourceFilter: "all",
   selectedOntology: null,
   search: "",
@@ -167,6 +191,12 @@ let state = {
   listLimit: 300,
   graphExpanded: false,
   graph: null,
+  mobileRegion: "browse",
+  importSession: null,
+  importDraft: { paste: "", url: "" },
+  navigationReady: false,
+  modalOpener: null,
+  modalBaseline: "",
   previousWorkspace: null,
   undo: [],
   redo: [],
@@ -191,6 +221,8 @@ function emptyIndexes() {
     localNames: new Map(),
     sources: new Map(),
     ontologySources: new Map(),
+    schemes: new Map(),
+    concepts: new Set(),
   };
 }
 
@@ -225,7 +257,7 @@ function adoptOverlay(element) {
 // Network imports can take seconds; show progress in the open dialog and block double-submits meanwhile.
 async function withBusy(message, task) {
   const modal = byId("modal");
-  const buttons = [...modal.querySelectorAll("button")].filter((button) => !button.disabled);
+  const buttons = [...modal.querySelectorAll(".modal-actions button[data-act], .modal-body button[data-act], .modal-body button[data-preset]")].filter((button) => !button.disabled);
   buttons.forEach((button) => { button.disabled = true; });
   modal.setAttribute("aria-busy", "true");
   byId("modal-error")?.remove();
@@ -290,6 +322,8 @@ function downloadBlob(blob, filename) {
 }
 
 function openModal(title, body, actions = "") {
+  const dialog = byId("modal");
+  if (!dialog.open && typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement) state.modalOpener = document.activeElement;
   byId("modal-title").textContent = title;
   byId("modal-body").innerHTML = body;
   associateLabels(byId("modal-body"));
@@ -297,12 +331,14 @@ function openModal(title, body, actions = "") {
   byId("modal-body").querySelectorAll?.("button:not([type])").forEach((button) => { button.type = "button"; });
   byId("modal-actions").innerHTML = actions
     || '<button value="cancel">Close</button>';
-  const dialog = byId("modal");
+  state.modalBaseline = modalFormSignature();
   if (typeof dialog.showModal === "function") {
     if (!dialog.open) dialog.showModal();
   } else {
     dialog.setAttribute("open", "");
   }
+  const focusTarget = dialog.querySelector("[autofocus], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), .modal-actions button.primary");
+  setTimeout(() => focusTarget?.focus(), 0);
 }
 
 // Dialog forms are written as "<label>Name</label><input>" pairs; give every such control an accessible name.
@@ -319,13 +355,116 @@ function associateLabels(root) {
 
 function closeModal() {
   const dialog = byId("modal");
+  state.modalBaseline = modalFormSignature();
   if (typeof dialog.close === "function") dialog.close();
   else dialog.removeAttribute("open");
+}
+
+function modalControls() {
+  const root = byId("modal-body");
+  const controls = [];
+  const visit = (node) => {
+    for (const child of node?.children || []) {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(child.tagName)) controls.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  return controls.filter((control) => control.name || control.getAttribute?.("name"));
+}
+
+function modalControlValue(control) {
+  if (control.type === "checkbox" || control.type === "radio") return control.checked ? control.value : "";
+  return control.value || "";
+}
+
+function modalFormSignature() {
+  return JSON.stringify(modalControls().map((control) => [control.name, control.type, modalControlValue(control)]));
+}
+
+function modalIsDirty() {
+  return modalControls().some((control) => control.dataset.ignoreDirty !== "true")
+    && modalFormSignature() !== state.modalBaseline;
+}
+
+function requestCloseModal() {
+  if (modalIsDirty() && !window.confirm("Discard the values entered in this dialog?")) return;
+  state.modalBaseline = modalFormSignature();
+  closeModal();
 }
 
 function formValue(name) {
   const form = byId("modal").querySelector(`[name="${name}"]`);
   return form ? form.value : "";
+}
+
+function labelForControl(control) {
+  return control.labels?.[0]?.textContent?.trim()
+    || byId("modal-body")?.querySelector(`label[for="${CSS.escape(control.id)}"]`)?.textContent?.trim()
+    || control.getAttribute("aria-label")
+    || control.name
+    || "Field";
+}
+
+function controlErrorText(control) {
+  if ((control.required || control.hasAttribute?.("required")) && !modalControlValue(control).trim()) return `${labelForControl(control)} is required.`;
+  const pattern = control.getAttribute?.("pattern");
+  if (pattern && modalControlValue(control) && !new RegExp(`^(?:${pattern})$`).test(modalControlValue(control))) {
+    return control.validationMessage || `${labelForControl(control)} is invalid.`;
+  }
+  try {
+    if (control.checkValidity && !control.checkValidity()) return control.validationMessage || `${labelForControl(control)} is invalid.`;
+  } catch {
+    return "This field has an invalid browser validation pattern.";
+  }
+  return "";
+}
+
+function showFormErrors(errors) {
+  byId("modal-error")?.remove();
+  for (const control of modalControls()) {
+    control.removeAttribute("aria-invalid");
+    const describedBy = (control.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && !id.endsWith("-error"));
+    if (describedBy.length) control.setAttribute("aria-describedby", describedBy.join(" "));
+    else control.removeAttribute("aria-describedby");
+    const inline = byId(`${control.id}-error`);
+    inline?.remove();
+  }
+  if (!errors.length) return true;
+  const summary = document.createElement("div");
+  summary.id = "modal-error";
+  summary.className = "callout error error-summary";
+  summary.tabIndex = -1;
+  summary.setAttribute("role", "alert");
+  summary.innerHTML = `<b>Correct ${errors.length} ${errors.length === 1 ? "field" : "fields"} to continue.</b><ul>${errors.map(({ control, message }, index) => {
+    if (!control.id) control.id = `modal-invalid-${index}`;
+    control.setAttribute("aria-invalid", "true");
+    control.setAttribute("aria-describedby", [...new Set([
+      ...(control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean),
+      `${control.id}-error`,
+    ])].join(" "));
+    const inline = document.createElement("span");
+    inline.id = `${control.id}-error`;
+    inline.className = "field-error";
+    inline.textContent = message;
+    control.insertAdjacentElement("afterend", inline);
+    return `<li><a href="#${esc(control.id)}">${esc(message)}</a></li>`;
+  }).join("")}</ul>`;
+  byId("modal-body").prepend(summary);
+  summary.focus();
+  return false;
+}
+
+function validateModalForm(action = "") {
+  const namesByAction = {
+    "import-paste-module": ["paste"],
+    "import-paste-readonly": ["paste"],
+    "import-url": ["url"],
+  };
+  const names = namesByAction[action];
+  const controls = modalControls().filter((control) => !names || names.includes(control.name));
+  const errors = controls.map((control) => ({ control, message: controlErrorText(control) })).filter((item) => item.message);
+  return showFormErrors(errors);
 }
 
 function checkedValues(name) {
@@ -572,7 +711,7 @@ function localName(iri) {
 }
 
 function curie(iri) {
-  const mappings = [...Object.entries(state.project?.prefixes || {})]
+  const mappings = [...Object.entries(effectivePrefixes())]
     .sort((a, b) => b[1].length - a[1].length);
   const match = mappings.find(([, base]) => String(iri).startsWith(base));
   return match ? `${match[0]}:${String(iri).slice(match[1].length)}` : String(iri);
@@ -625,6 +764,8 @@ function entityKind(entity) {
   if (types.includes(OWL + "DatatypeProperty")) return "datatypeProperty";
   if (types.includes(OWL + "AnnotationProperty")) return "annotationProperty";
   if (types.includes(OWL + "NamedIndividual")) return "individual";
+  if (types.includes(SKOS_CONCEPT)) return "concept";
+  if (types.includes(SKOS_SCHEME)) return "conceptScheme";
   return "unknown";
 }
 
@@ -648,8 +789,17 @@ function entityEditableInScope(entity, sourceId = state.selectedOntology) {
 function kindLetter(kind) {
   return {
     class: "C", objectProperty: "OP", datatypeProperty: "DP",
-    annotationProperty: "AP", individual: "I", unknown: "?",
+    annotationProperty: "AP", individual: "I", concept: "K", conceptScheme: "S",
+    unknown: "?",
   }[kind] || "?";
+}
+
+function effectivePrefixes() {
+  const prefixes = { ...DEFAULT_PREFIXES, ...(state.project?.prefixes || {}) };
+  for (const source of [...(state.project?.modules || []), ...(state.project?.imports || [])]) {
+    Object.assign(prefixes, source.prefixes || {});
+  }
+  return prefixes;
 }
 
 /* ── Workspace factory and parser pipeline ─────────────────────────────────── */
@@ -767,7 +917,7 @@ function ontologySourceMetadata(source, quads) {
     (!ontologyIri || quad.subject.value === ontologyIri)
     && quad.predicate.value === OWL + "versionIRI"
   );
-  return {
+  const metadata = {
     id: source.id,
     name: source.name,
     label: labelQuad?.object.value || source.name,
@@ -779,6 +929,9 @@ function ontologySourceMetadata(source, quads) {
     editable: Boolean(source.editable),
     imported: !source.editable,
   };
+  metadata.statementCount = quads.length;
+  metadata.imports = [...new Set(metadata.imports)];
+  return metadata;
 }
 
 function loadAllStores() {
@@ -828,7 +981,7 @@ function rebuildIndexes() {
       if (!entity.typesBySource.has(source.id)) entity.typesBySource.set(source.id, new Set());
       entity.typesBySource.get(source.id).add(quad.object.value);
     }
-    if (quad.predicate.value === RDFS_LABEL && quad.object.termType === "Literal") {
+    if ([RDFS_LABEL, SKOS_PREF_LABEL, SKOS_ALT_LABEL].includes(quad.predicate.value) && quad.object.termType === "Literal") {
       const label = termToJSON(quad.object);
       const labelKey = termKey(quad.object);
       if (!entity.labelKeys.has(labelKey)) {
@@ -837,17 +990,35 @@ function rebuildIndexes() {
       }
       indexes.labels.set(subject.value, entity.labels);
     }
+    if (quad.predicate.value === SKOS_NOTATION && quad.object.termType === "Literal") {
+      entity.notations ||= [];
+      if (!entity.notations.some((value) => termKey(value) === termKey(termToJSON(quad.object)))) {
+        entity.notations.push(termToJSON(quad.object));
+      }
+    }
+    if (quad.predicate.value === SKOS_IN_SCHEME && quad.object.termType === "NamedNode") {
+      if (!indexes.schemes.has(quad.object.value)) indexes.schemes.set(quad.object.value, new Set());
+      indexes.schemes.get(quad.object.value).add(quad.subject.value);
+    }
+    if (quad.predicate.value === RDF_TYPE && quad.object.value === SKOS_CONCEPT) indexes.concepts.add(subject.value);
   }
   for (const [iri, entity] of indexes.entities) {
     if (!entity.labels.length) entity.label = localName(iri);
     else {
-      const preferred = entity.labels.find((value) => !value.language || value.language === "en");
+      const preferred = entity.labels.find((value) =>
+        value.language === "en" && entity.quads.some((item) =>
+          item.quad.subject.value === iri
+          && item.quad.predicate.value === SKOS_PREF_LABEL
+          && item.quad.object.termType === "Literal"
+          && item.quad.object.value === value.value
+        )
+      ) || entity.labels.find((value) => !value.language || value.language === "en");
       entity.label = (preferred || entity.labels[0]).value;
     }
     entity.types = [...entity.types];
     indexes.localNames.set(localName(iri), entity);
     indexes.sources.set(iri, [...entity.sources]);
-    if (TYPE_KIND.has(entity.types[0]) || entity.types.some((type) => ENTITY_TYPES.TBox.concat(ENTITY_TYPES.ABox, ENTITY_TYPES.RBox).includes(type))) {
+    if (TYPE_KIND.has(entity.types[0]) || entity.types.some((type) => ENTITY_TYPES.TBox.concat(ENTITY_TYPES.ABox, ENTITY_TYPES.RBox, ENTITY_TYPES.Vocabulary).includes(type))) {
       continue;
     }
   }
@@ -1048,6 +1219,7 @@ function visibleEntities() {
     .filter((entity) => !query
       || entity.label.toLowerCase().includes(query)
       || entity.labels.some((label) => String(label.value).toLowerCase().includes(query))
+      || (entity.notations || []).some((notation) => String(notation.value).toLowerCase().includes(query))
       || curie(entity.iri).toLowerCase().includes(query)
       || entity.iri.toLowerCase().includes(query)
       || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
@@ -1060,13 +1232,16 @@ const ONTOLOGY_REFERENCE_PREDICATES = new Set([
   RDF_TYPE, RDFS_SUBCLASS, RDFS_SUBPROP, RDFS_DOMAIN, RDFS_RANGE,
   OWL + "equivalentClass", OWL + "disjointWith", OWL + "equivalentProperty",
   OWL + "inverseOf", OWL + "imports",
+  SKOS_BROADER, SKOS_NARROWER, SKOS_RELATED, SKOS_IN_SCHEME,
 ]);
+const BUILT_IN_VOCABULARIES = [RDF, RDFS, OWL, XSD, SKOS, IAO_DEF];
 
 function entityMatchesSearch(entity, query = state.search) {
   const needle = String(query || "").trim().toLowerCase();
   if (!needle) return true;
   return entity.label.toLowerCase().includes(needle)
     || entity.labels.some((label) => String(label.value).toLowerCase().includes(needle))
+    || (entity.notations || []).some((notation) => String(notation.value).toLowerCase().includes(needle))
     || curie(entity.iri).toLowerCase().includes(needle)
     || entity.iri.toLowerCase().includes(needle)
     || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
@@ -1077,64 +1252,110 @@ function entityMatchesSearch(entity, query = state.search) {
 function ontologySourceModels() {
   const models = [...(state.indexes.ontologySources?.values() || [])].map((source) => {
     const entities = [...state.indexes.entities.values()].filter((entity) => entity.sources.has(source.id));
-    return {
-      ...source,
-      entities,
+    const counts = {
       classes: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "Class")).length,
       objectProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "ObjectProperty")).length,
       datatypeProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "DatatypeProperty")).length,
       annotationProperties: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "AnnotationProperty")).length,
       individuals: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(OWL + "NamedIndividual")).length,
+      concepts: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(SKOS_CONCEPT)).length,
+      conceptSchemes: entities.filter((entity) => entityTypesInSource(entity, source.id).includes(SKOS_SCHEME)).length,
+    };
+    const contentCount = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    const role = counts.concepts && counts.classes === 0
+      ? { id: "value-vocabulary", label: "Value vocabulary" }
+      : !contentCount && source.imports.length
+        ? { id: "ontology-stub", label: "Ontology stub" }
+        : !contentCount
+          ? { id: "metadata-only", label: "Metadata only" }
+          : { id: source.imported ? "imported-ontology" : "content-module", label: source.imported ? "Imported ontology" : "Content module" };
+    return {
+      ...source,
+      entities,
+      ...counts,
+      contentCount,
+      role,
       connections: 0,
+      unresolved: [],
       matchedEntities: [],
     };
   });
   const byId = new Map(models.map((model) => [model.id, model]));
   const byIri = new Map(models.flatMap((model) =>
-    [model.iri, model.versionIri].filter(Boolean).map((iri) => [iri, model.id])
+    [model.iri, model.versionIri, sourceById(model.id)?.url].filter(Boolean).map((iri) => [iri, model.id])
   ));
   const links = new Map();
-  const addLink = (sourceId, targetId, relation) => {
+  const addLink = (sourceId, targetId, relation, raw) => {
     if (!sourceId || !targetId || sourceId === targetId || !byId.has(sourceId) || !byId.has(targetId)) return;
     const key = `${sourceId}|${targetId}`;
-    if (!links.has(key)) links.set(key, { sourceId, targetId, count: 0, relations: new Set() });
+    if (!links.has(key)) links.set(key, { sourceId, targetId, count: 0, relations: new Set(), evidence: new Map() });
     const link = links.get(key);
     link.count += 1;
     link.relations.add(relation);
+    if (!link.evidence.has(raw.predicate.value)) {
+      link.evidence.set(raw.predicate.value, { predicate: raw.predicate.value, relation, count: 0, assertions: [] });
+    }
+    const evidence = link.evidence.get(raw.predicate.value);
+    evidence.count += 1;
+    if (evidence.assertions.length < 12) {
+      evidence.assertions.push({
+        subject: raw.subject.value,
+        predicate: raw.predicate.value,
+        object: raw.object.value,
+        sourceId,
+      });
+    }
   };
+  const unresolved = [];
   for (const rows of state.indexes.outgoing.values()) {
     for (const raw of rows) {
       if (!ONTOLOGY_REFERENCE_PREDICATES.has(raw.predicate.value) || raw.object.termType !== "NamedNode") continue;
       if (raw.predicate.value === OWL + "imports") {
         const importedId = byIri.get(raw.object.value);
         if (importedId) {
-          for (const sourceId of raw.sourceIds || [raw.sourceId]) addLink(sourceId, importedId, "imports");
+          for (const sourceId of raw.sourceIds || [raw.sourceId]) addLink(sourceId, importedId, "imports", raw);
+        } else {
+          for (const sourceId of raw.sourceIds || [raw.sourceId]) {
+            const item = { sourceId, targetIri: raw.object.value, reason: "OWL import is not loaded", kind: "unresolved-import" };
+            unresolved.push(item);
+            byId.get(sourceId)?.unresolved.push(item);
+          }
         }
         continue;
       }
       for (const sourceId of raw.sourceIds || [raw.sourceId]) {
-        for (const targetId of state.indexes.sources.get(raw.object.value) || []) {
-          addLink(sourceId, targetId, predicateName(raw.predicate.value));
+        const targetIds = state.indexes.sources.get(raw.object.value) || [];
+        for (const targetId of targetIds) {
+          addLink(sourceId, targetId, predicateName(raw.predicate.value), raw);
+        }
+        if (!targetIds.length
+          && !state.indexes.entities.has(raw.object.value)
+          && !BUILT_IN_VOCABULARIES.some((base) => raw.object.value.startsWith(base))) {
+          const item = { sourceId, targetIri: raw.object.value, reason: "External dependency not loaded", kind: "external-reference" };
+          unresolved.push(item);
+          byId.get(sourceId)?.unresolved.push(item);
         }
       }
     }
   }
   for (const link of links.values()) {
-    byId.get(link.sourceId).connections += link.count;
-    byId.get(link.targetId).connections += link.count;
+    byId.get(link.sourceId).connections += 1;
+    byId.get(link.targetId).connections += 1;
   }
   return {
     models,
     links: [...links.values()].map((link) => ({
       ...link,
       relations: [...link.relations].sort(),
+      evidence: [...link.evidence.values()].sort((a, b) => a.relation.localeCompare(b.relation)),
     })),
+    unresolved: [...new Map(unresolved.map((item) => [`${item.sourceId}|${item.targetIri}`, item])).values()],
   };
 }
 
 function visibleOntologies(query = state.search) {
   const needle = String(query || "").trim().toLowerCase();
-  const { models, links } = ontologySourceModels();
+  const { models, links, unresolved } = ontologySourceModels();
   const visible = models.map((model) => {
     const matchedEntities = needle
       ? model.entities.filter((entity) => entityMatchesSearch(entity, needle))
@@ -1151,6 +1372,33 @@ function visibleOntologies(query = state.search) {
   return {
     models: visible,
     links: links.filter((link) => ids.has(link.sourceId) && ids.has(link.targetId)),
+    unresolved: unresolved.filter((item) => ids.has(item.sourceId)),
+  };
+}
+
+function vocabularyEntities(sourceId = state.selectedOntology, query = state.search) {
+  if (!sourceId) return { concepts: [], schemes: [], rows: [], total: 0, truncated: 0 };
+  const allEntities = [...state.indexes.entities.values()]
+    .filter((entity) => entity.sources.has(sourceId))
+    .filter((entity) => entityTypesInSource(entity, sourceId).some((type) => ENTITY_TYPES.Vocabulary.includes(type)));
+  const entities = allEntities
+    .filter((entity) => entityMatchesSearch(entity, query))
+    .sort((a, b) => {
+      const left = Number(a.types.includes(SKOS_SCHEME));
+      const right = Number(b.types.includes(SKOS_SCHEME));
+      return right - left || a.label.localeCompare(b.label);
+    });
+  const rows = entities.slice(0, state.listLimit);
+  if (state.selected && !rows.some((entity) => entity.iri === state.selected)) {
+    const selected = allEntities.find((entity) => entity.iri === state.selected);
+    if (selected) rows.push(selected);
+  }
+  return {
+    concepts: entities.filter((entity) => entity.types.includes(SKOS_CONCEPT)).length,
+    schemes: entities.filter((entity) => entity.types.includes(SKOS_SCHEME)).length,
+    rows,
+    total: entities.length,
+    truncated: Math.max(0, entities.length - rows.length),
   };
 }
 
@@ -1162,14 +1410,19 @@ function selectOntology(sourceId) {
   }
   state.selectedOntology = sourceId;
   state.selected = null;
-  state.mode = "TBox";
+  const sourceModel = ontologySourceModels().models.find((model) => model.id === sourceId);
+  state.mode = sourceModel?.classes ? "TBox" : sourceModel?.concepts || sourceModel?.conceptSchemes ? "Vocabulary" : "TBox";
+  state.layoutManual = false;
+  if (sourceModel && (sourceModel.classes > 64 || (sourceModel.concepts + sourceModel.conceptSchemes) > 24)) state.layout = "list";
   state.sourceFilter = "all";
   activateEditableSource(source);
   state.graph = null;
   state.graphExpanded = false;
   state.listLimit = 300;
+  if (window.matchMedia?.("(max-width:760px)").matches) state.mobileRegion = "canvas";
   byId("details")?.classList.remove("closed");
   render();
+  syncNavigationUrl();
 }
 
 function showOntologyOverview() {
@@ -1178,8 +1431,110 @@ function showOntologyOverview() {
   state.search = "";
   state.graph = null;
   state.listLimit = 300;
+  state.layoutManual = false;
+  state.mobileRegion = "browse";
   if (byId("search")) byId("search").value = "";
   render();
+  syncNavigationUrl();
+}
+
+function navigationUrl() {
+  if (!window.location) return "";
+  const url = new URL(window.location.href || "http://localhost/");
+  const values = {
+    workspace: state.project?.id || "",
+    ontology: state.selectedOntology || "",
+    entity: state.selected || "",
+    view: state.selectedOntology ? state.mode : "",
+    layout: state.layout,
+    q: state.search,
+    region: state.mobileRegion,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (value) url.searchParams.set(key, String(value));
+    else url.searchParams.delete(key);
+  }
+  return url.toString();
+}
+
+function navigationHistoryState() {
+  return {
+    ontologyStudio: true,
+    navigatorScroll: byId("entity-list")?.scrollTop || 0,
+    canvasScroll: byId("canvas")?.scrollTop || 0,
+  };
+}
+
+function syncNavigationUrl(replace = false) {
+  if (!state.navigationReady || !window.history || !window.location) return;
+  const url = navigationUrl();
+  if (!url) return;
+  try {
+    if (replace) {
+      window.history.replaceState(navigationHistoryState(), "", url);
+    } else {
+      window.history.replaceState(navigationHistoryState(), "", window.location.href);
+      window.history.pushState(navigationHistoryState(), "", url);
+    }
+  } catch (error) {
+    console.warn("Could not update workspace navigation URL.", error);
+  }
+}
+
+function applyNavigationUrl(historyState = null) {
+  if (!state.project || !window.location) return;
+  const params = new URL(window.location.href || "http://localhost/").searchParams;
+  const workspaceId = params.get("workspace");
+  if (workspaceId && workspaceId !== state.project.id) {
+    setBanner("This link names a different local workspace. The current IndexedDB workspace is still open; open the matching workspace ZIP or cloud copy before using the link.", "warn");
+  }
+  const sourceId = params.get("ontology");
+  const entityIri = params.get("entity");
+  if (sourceId && state.indexes.ontologySources.has(sourceId)) state.selectedOntology = sourceId;
+  else if (entityIri && state.indexes.entities.has(entityIri)) {
+    state.selectedOntology = [...state.indexes.entities.get(entityIri).sources][0] || null;
+  } else state.selectedOntology = null;
+  state.selected = entityIri && state.indexes.entities.has(entityIri) ? entityIri : null;
+  const requestedMode = params.get("view");
+  if (["TBox", "ABox", "RBox", "Vocabulary"].includes(requestedMode)) state.mode = requestedMode;
+  else if (state.selected) {
+    const kind = entityKindInSource(state.indexes.entities.get(state.selected));
+    state.mode = ["concept", "conceptScheme"].includes(kind)
+      ? "Vocabulary"
+      : kind === "individual" ? "ABox"
+        : ["objectProperty", "datatypeProperty", "annotationProperty"].includes(kind) ? "RBox" : "TBox";
+  }
+  const requestedLayout = params.get("layout");
+  if (["graph", "list"].includes(requestedLayout)) {
+    state.layout = requestedLayout;
+    state.layoutManual = true;
+  } else state.layoutManual = false;
+  state.search = params.get("q") || "";
+  state.mobileRegion = ["browse", "canvas", "details"].includes(params.get("region"))
+    ? params.get("region")
+    : state.selected ? "details" : "browse";
+  if (byId("search")) byId("search").value = state.search;
+  render();
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => {
+    if (byId("entity-list")) byId("entity-list").scrollTop = historyState?.navigatorScroll || 0;
+    if (byId("canvas")) byId("canvas").scrollTop = historyState?.canvasScroll || 0;
+  });
+}
+
+function setMobileRegion(region) {
+  if (!["browse", "canvas", "details"].includes(region)) return;
+  state.mobileRegion = region;
+  renderMobileRegion();
+  syncNavigationUrl(true);
+}
+
+function renderMobileRegion() {
+  if (document.body?.dataset) document.body.dataset.mobileRegion = state.mobileRegion;
+  document.querySelectorAll(".mobile-regions [data-mobile-region]").forEach((button) => {
+    const active = button.dataset.mobileRegion === state.mobileRegion;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
 }
 
 function ontologyHierarchy(sourceId = state.selectedOntology, query = state.search) {
@@ -1295,13 +1650,17 @@ function selectEntity(iri) {
     state.sourceFilter = "all";
   }
   const kind = entityKindInSource(entity);
-  state.mode = kind === "individual"
+  state.mode = ["concept", "conceptScheme"].includes(kind)
+    ? "Vocabulary"
+    : kind === "individual"
     ? "ABox"
     : ["objectProperty", "datatypeProperty", "annotationProperty"].includes(kind)
       ? "RBox"
       : "TBox";
   state.selected = iri;
   state.graphExpanded = false;
+  if (window.matchMedia?.("(max-width:760px)").matches) state.mobileRegion = "details";
+  syncNavigationUrl();
   localStorage.setItem("ontology-studio:last-selection", iri);
   rememberRecent(iri);
   byId("details")?.classList.remove("closed");
@@ -2175,8 +2534,8 @@ function confirmWaiver(findingId) {
 
 const PRESETS = JSON.parse(byId("built-in-presets").textContent);
 
-async function importSources(sources, kind = "import") {
-  const candidates = [];
+async function inspectImportSources(sources, kind = "import") {
+  const rows = [];
   const knownIdentities = new Set(state.project.imports.map((record) => {
     const parsed = parseOntologyDocument(record.text, state.project.baseIRI);
     if (!parsed.ok) return `${record.name}|`;
@@ -2184,25 +2543,74 @@ async function importSources(sources, kind = "import") {
     return `${identity.ontologyIri}|${identity.versionIri}`;
   }));
   for (const source of sources) {
-    const parsed = isRdfXml(source.text)
-      ? parseRdfXml(source.text, state.project.baseIRI)
-      : await workerTask("parse", { text: source.text, baseIRI: state.project.baseIRI });
-    if (!parsed.ok) throw new Error(`${source.name}: ${parsed.error}`);
-    const quads = parsed.quads.map ? parsed.quads.map(quadFromJSON) : source.text ? parseTurtle(source.text, state.project.baseIRI).quads : [];
-    const policy = blankNodePolicy(quads);
-    if (!policy.ok) {
-      throw new Error(`${source.name}: ${policy.unsupported[0].reason}. Transaction rolled back.`);
+    const row = { ...source, status: "parsed", message: "Parsed successfully", candidate: null, quads: [] };
+    try {
+      const parsed = isRdfXml(source.text)
+        ? parseRdfXml(source.text, state.project.baseIRI)
+        : await workerTask("parse", { text: source.text, baseIRI: state.project.baseIRI });
+      if (!parsed.ok) {
+        row.status = "malformed";
+        row.message = parsed.error || "The ontology document could not be parsed.";
+        rows.push(row);
+        continue;
+      }
+      const quads = parsed.quads.map ? parsed.quads.map(quadFromJSON) : [];
+      const policy = blankNodePolicy(quads);
+      if (!policy.ok) {
+        row.status = "unsupported";
+        row.message = `${policy.unsupported[0].reason}. Structural blank nodes are not skipped or skolemized.`;
+        rows.push(row);
+        continue;
+      }
+      const identity = ontologyIdentity(quads);
+      const identityKey = `${identity.ontologyIri}|${identity.versionIri}`;
+      if (kind === "import" && identity.ontologyIri && knownIdentities.has(identityKey)) {
+        row.status = "duplicate";
+        row.message = "This ontology release is already loaded.";
+        rows.push(row);
+        continue;
+      }
+      if (identity.ontologyIri) knownIdentities.add(identityKey);
+      row.quads = quads;
+      row.candidate = { ...source, ...identity, prefixes: parsed.prefixes || {}, quads };
+      rows.push(row);
+    } catch (error) {
+      row.status = "malformed";
+      row.message = error?.message || String(error);
+      rows.push(row);
     }
-    const identity = ontologyIdentity(quads);
-    const identityKey = `${identity.ontologyIri}|${identity.versionIri}`;
-    if (kind === "import" && identity.ontologyIri && knownIdentities.has(identityKey)) {
-      showToast(`${source.name} is already loaded at this ontology release.`);
-      continue;
-    }
-    if (identity.ontologyIri) knownIdentities.add(identityKey);
-    candidates.push({ ...source, ...identity, prefixes: parsed.prefixes || {}, quads });
   }
-  if (!candidates.length) return;
+  const knownImportTargets = new Set([
+    ...[...(state.indexes.ontologySources?.values() || [])].flatMap((source) => [source.iri, source.versionIri]).filter(Boolean),
+    ...state.project.imports.map((item) => item.url).filter(Boolean),
+    ...rows.flatMap((row) => row.candidate ? [row.candidate.ontologyIri, row.candidate.versionIri, row.candidate.url].filter(Boolean) : []),
+  ]);
+  for (const row of rows) {
+    if (!row.candidate) continue;
+    const missing = [...new Set(row.quads
+      .filter((quad) => quad.predicate.value === OWL + "imports" && quad.object.termType === "NamedNode")
+      .map((quad) => quad.object.value))]
+      .filter((iri) => !knownImportTargets.has(iri));
+    if (missing.length) {
+      row.status = "dependency-missing";
+      row.message = `${missing.length} OWL import ${missing.length === 1 ? "is" : "are"} not in this workspace: ${missing.map(curie).join(", ")}.`;
+      row.missingImports = missing;
+    }
+  }
+  return {
+    kind,
+    rows,
+    candidates: rows.filter((row) => row.status === "parsed" && row.candidate).map((row) => row.candidate),
+    blocking: rows.filter((row) => ["malformed", "unsupported", "dependency-missing"].includes(row.status)),
+    duplicates: rows.filter((row) => row.status === "duplicate"),
+  };
+}
+
+async function commitImportCandidates(candidates, kind = "import") {
+  if (!candidates.length) {
+    showToast("There are no new ontology sources to import.");
+    return true;
+  }
   const before = snapshotProject();
   try {
     applyMutation(`import ${candidates.length} source(s)`, () => {
@@ -2223,13 +2631,62 @@ async function importSources(sources, kind = "import") {
       }
     });
     if (state.project.preferences.autoCheck) runQualityChecks();
+    state.importSession = null;
     showToast(`Imported ${candidates.length} ${kind === "module" ? "module" : "read-only ontology"} atomically.`);
+    return true;
   } catch (error) {
     state.project = JSON.parse(before);
     loadAllStores();
     render();
     throw error;
   }
+}
+
+async function importSources(sources, kind = "import", { allowPartial = false } = {}) {
+  const review = await inspectImportSources(sources, kind);
+  review.sources = sources;
+  state.importSession = review;
+  if (review.blocking.length && !allowPartial) {
+    renderImportReview(review);
+    return false;
+  }
+  if (review.duplicates.length) {
+    showToast(`${review.duplicates.length} duplicate ${review.duplicates.length === 1 ? "source was" : "sources were"} not added.`);
+  }
+  return commitImportCandidates(review.candidates, kind);
+}
+
+function importStatusLabel(status) {
+  return {
+    parsed: "Parsed",
+    duplicate: "Duplicate",
+    "dependency-missing": "Dependency missing",
+    unsupported: "Unsupported construct",
+    malformed: "Malformed",
+  }[status] || status;
+}
+
+function renderImportReview(review) {
+  const failed = review.blocking.length;
+  openModal(`Review ${review.rows.length} import ${review.rows.length === 1 ? "source" : "sources"}`, `
+    <div class="callout ${failed ? "error" : "ok"}"><b>Nothing was committed.</b><br>
+      ${failed} ${failed === 1 ? "file needs" : "files need"} attention. The current workspace is unchanged.
+    </div>
+    <div class="import-inventory" role="table" aria-label="Import file status">
+      ${review.rows.map((row, index) => `<div class="import-row ${row.status}" role="row">
+        <span class="import-status" role="cell">${esc(importStatusLabel(row.status))}</span>
+        <div role="cell"><b>${esc(row.name)}</b><span>${esc(row.message)}</span>${row.missingImports?.length ? `<code>${row.missingImports.map((iri) => esc(curie(iri))).join(", ")}</code>` : ""}</div>
+        <code role="cell">${Number(row.quads.length || 0)} statements</code>
+        <span class="sr-only">File ${index + 1} of ${review.rows.length}</span>
+      </div>`).join("")}
+    </div>
+    <div class="callout warn"><b>Explicit recovery required.</b>
+      Removing failing files keeps their names in the import result below and imports only parsed sources. Existing files and pasted text remain held in this tab until you close the review.
+    </div>`,
+    `<button value="cancel">Close review</button>
+     <button type="button" data-act="import-edit-selection" data-help="import-edit-selection">Return to inputs</button>
+     <button type="button" data-act="import-remove-failing" data-help="import-remove-failing" class="primary" ${review.candidates.length ? "" : "disabled"}>Remove failing and retry</button>
+     <button type="button" data-act="import-supported-only" data-help="import-supported-only" class="danger" ${review.candidates.length ? "" : "disabled"}>Import supported files only</button>`);
 }
 
 function ontologyIdentity(quads) {
@@ -2246,13 +2703,13 @@ async function importPreset(id) {
   const preset = PRESETS.find((item) => item.id === id);
   if (!preset) return;
   try {
-    await withBusy(`Downloading and parsing ${preset.name} ${preset.release}… Large releases can take a while.`, async () => {
+    const committed = await withBusy(`Downloading and parsing ${preset.name} ${preset.release}… Large releases can take a while.`, async () => {
       const response = await fetch(preset.url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
       const text = await response.text();
-      await importSources([{ ...preset, name: `${preset.name}-${preset.release}.ttl`, text }]);
+      return importSources([{ ...preset, name: `${preset.name}-${preset.release}.ttl`, text }]);
     });
-    closeModal();
+    if (committed) closeModal();
   } catch (error) {
     openModal(`Import ${preset.name}`, `
       <div class="callout error">${esc(error.message)}</div>
@@ -2453,10 +2910,12 @@ async function replaceProject(next, reason, cloudRevision = null, cloudDirty = c
   state.qc = null;
   state.graph = null;
   state.search = "";
+  state.mobileRegion = "browse";
   byId("search").value = "";
   localStorage.removeItem("ontology-studio:last-selection");
   setDirty();
   render();
+  syncNavigationUrl();
 }
 
 async function restorePreviousWorkspace() {
@@ -2574,6 +3033,11 @@ function renderStatus() {
   byId("qc-state").setAttribute("data-state", !qc ? "idle" : qc.counts.errors ? "error" : qc.counts.findings ? "pending" : "ok");
   const modeTabs = document.querySelector(".mode-tabs");
   if (modeTabs) modeTabs.hidden = !state.selectedOntology;
+  const vocabularyButton = document.querySelector('[data-view="Vocabulary"]');
+  if (vocabularyButton) {
+    const source = ontologySourceModels().models.find((model) => model.id === state.selectedOntology);
+    vocabularyButton.hidden = !source || source.concepts + source.conceptSchemes === 0;
+  }
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === state.mode);
     button.setAttribute("aria-pressed", String(button.dataset.view === state.mode));
@@ -2582,6 +3046,8 @@ function renderStatus() {
   const redo = document.querySelector('[data-act="redo"]');
   if (undo) undo.disabled = state.undo.length === 0;
   if (redo) redo.disabled = state.redo.length === 0;
+  const focus = document.querySelector('[data-act="focus-selection"]');
+  if (focus) focus.hidden = !state.selected || state.layout !== "graph";
 }
 
 function renderCloudStatus() {
@@ -2608,7 +3074,9 @@ function renderNavigator() {
   const overview = !state.selectedOntology;
   const search = byId("search");
   if (search) {
-    search.placeholder = overview ? "Ontology, class, CURIE or IRI" : "Class, CURIE or IRI";
+    search.placeholder = overview
+      ? "Ontology, class, concept, CURIE or IRI"
+      : state.mode === "Vocabulary" ? "Concept, notation, CURIE or IRI" : "Entity, CURIE or IRI";
     search.setAttribute("aria-label", overview ? "Search ontologies and contained entities" : "Search scoped entities");
   }
   const sourceFilter = byId("source-filter");
@@ -2637,7 +3105,7 @@ function renderNavigator() {
         <span class="ontology-avatar ${model.imported ? "imported" : ""}" aria-hidden="true">${esc(model.label.slice(0, 2).toUpperCase())}</span>
         <span class="ontology-copy">
           <span class="ontology-label">${esc(model.label)}</span>
-          <span class="ontology-meta">${model.classes} ${model.classes === 1 ? "class" : "classes"} · ${model.objectProperties + model.datatypeProperties + model.annotationProperties} properties · ${model.individuals} individuals</span>
+          <span class="ontology-meta">${model.classes} classes · ${model.objectProperties + model.datatypeProperties + model.annotationProperties} properties · ${model.individuals} individuals · ${model.concepts} concepts</span>
           ${matches}
         </span>
         <span class="ontology-origin">${model.imported ? "Import" : "Local"}</span>
@@ -2674,13 +3142,21 @@ function renderCanvas() {
   const expandAction = document.querySelector('.canvas-actions [data-act="expand"]');
   if (expandAction) expandAction.hidden = true;
   if (!state.selectedOntology) {
+    const { models, links, unresolved } = visibleOntologies();
+    if (!state.layoutManual) {
+      state.layout = defaultListLayout("overview", { models, links, unresolved }) ? "list" : "graph";
+    }
+    document.querySelectorAll("[data-layout]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.layout === state.layout);
+      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
+    });
     byId("canvas-title").textContent = "Ontology map";
-    const { models, links } = visibleOntologies();
     const sourceLabel = `${models.length} ${models.length === 1 ? "source" : "sources"}`;
     const linkLabel = `${links.length} ${links.length === 1 ? "connection" : "connections"}`;
-    byId("canvas-summary").textContent = `${sourceLabel} · ${linkLabel} · Choose a hub to inspect only that ontology`;
-    if (state.layout === "list") renderOntologyOverviewList(models, links);
-    else renderOntologyOverview(models, links);
+    const unresolvedLabel = unresolved.length ? ` · ${unresolved.length} unresolved ${unresolved.length === 1 ? "dependency" : "dependencies"}` : "";
+    byId("canvas-summary").textContent = `${sourceLabel} · ${linkLabel}${unresolvedLabel} · Choose a source to inspect only its declared content`;
+    if (state.layout === "list") renderOntologyOverviewList(models, links, unresolved);
+    else renderOntologyOverview(models, links, unresolved);
     return;
   }
   const ontology = state.indexes.ontologySources.get(state.selectedOntology);
@@ -2690,6 +3166,11 @@ function renderCanvas() {
   }
   if (state.mode === "TBox") {
     const hierarchy = ontologyHierarchy(state.selectedOntology);
+    if (!state.layoutManual && defaultListLayout("hierarchy", hierarchy)) state.layout = "list";
+    document.querySelectorAll("[data-layout]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.layout === state.layout);
+      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
+    });
     if (expandAction) {
       expandAction.hidden = hierarchy.truncated === 0 && !state.graphExpanded;
       expandAction.textContent = state.graphExpanded ? "Collapse" : "Expand hierarchy";
@@ -2705,6 +3186,24 @@ function renderCanvas() {
     byId("canvas-summary").textContent = `${filtered} · ${context}${collapsed}`;
     if (state.layout === "list") renderOntologyHierarchyList(hierarchy);
     else renderOntologyHierarchyGraph(hierarchy);
+    return;
+  }
+  if (state.mode === "Vocabulary") {
+    const vocabulary = vocabularyEntities();
+    if (!state.layoutManual && defaultListLayout("vocabulary", vocabulary)) state.layout = "list";
+    document.querySelectorAll("[data-layout]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.layout === state.layout);
+      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
+    });
+    byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li><strong>${esc(ontology.label)}</strong></li><li aria-current="page">Vocabulary</li></ol></nav>`;
+    byId("canvas-summary").textContent = `${vocabulary.concepts} concepts · ${vocabulary.schemes} schemes · ${vocabulary.total > vocabulary.rows.length ? `${vocabulary.rows.length} shown, ${vocabulary.truncated} collapsed` : `${vocabulary.total} shown`}`;
+    if (state.selected && state.layout === "graph") {
+      const relations = semanticRelations(state.selected);
+      const shown = relations.slice(0, state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit);
+      renderGraph(shown);
+    } else {
+      renderVocabularyList(vocabulary);
+    }
     return;
   }
   if (!state.selected) {
@@ -2827,6 +3326,7 @@ function buildOntologyOverviewModel(models, links) {
       ["classes", model.classes, "classes"],
       ["properties", model.objectProperties + model.datatypeProperties + model.annotationProperties, "properties"],
       ["individuals", model.individuals, "individuals"],
+      ...(model.concepts ? [["concepts", model.concepts, "concepts"]] : []),
     ];
     metrics.forEach(([kind, value, label], metricIndex) => {
       const spoke = {
@@ -2836,8 +3336,8 @@ function buildOntologyOverviewModel(models, links) {
         model,
         w: 72,
         h: 45,
-        x: hub.x + (metricIndex - 1) * 84,
-        y: hub.y + 92,
+        x: hub.x + (metricIndex - (metrics.length - 1) / 2) * 84,
+        y: hub.y + 102,
         kind: "metric",
         metric: kind,
         lines: [label],
@@ -2861,11 +3361,11 @@ function ontologyOverviewLinksMarkup(model) {
     const [startX, startY] = clipToBox(to.x, to.y, from);
     const [endX, endY] = clipToBox(from.x, from.y, to);
     const className = edge.kind === "ontology" ? "ontology-connection" : edge.kind === "spoke" ? "ontology-spoke-edge" : "ontology-workspace-edge";
-    const label = edge.kind === "ontology" ? `${edge.count} ref${edge.count === 1 ? "" : "s"}` : "";
+    const label = edge.kind === "ontology" ? edge.relations.join(" + ") : "";
     const labelWidth = label.length * 6.2 + 14;
     const labelX = (startX + endX) / 2;
     const labelY = (startY + endY) / 2;
-    return `<g class="graph-link" data-source="${esc(sourceKey)}" data-target="${esc(targetKey)}">
+    return `<g class="graph-link" data-source="${esc(sourceKey)}" data-target="${esc(targetKey)}" ${edge.kind === "ontology" ? `data-link-source="${esc(sourceKey)}" data-link-target="${esc(targetKey)}" data-help="ontology-link-evidence" tabindex="0" role="button"` : ""}>
       <path class="graph-edge ${className}" d="M ${startX} ${startY} L ${endX} ${endY}" ${edge.kind === "ontology" ? 'marker-end="url(#arrow)"' : ""}></path>
       ${label ? `<rect class="graph-edge-pill ontology-edge-pill" x="${labelX - labelWidth / 2}" y="${labelY - 10}" width="${labelWidth}" height="20" rx="10"></rect><text class="graph-edge-label" x="${labelX}" y="${labelY + 4}" text-anchor="middle">${label}</text>` : ""}
     </g>`;
@@ -2888,22 +3388,24 @@ function ontologyOverviewNodeMarkup(node) {
       <text class="ontology-spoke-label" x="${node.w / 2}" y="35" text-anchor="middle">${esc(node.label)}</text>
     </g>`;
   }
-  const matchText = node.model.matchedEntities.length ? `${node.model.matchedEntities.length} match${node.model.matchedEntities.length === 1 ? "" : "es"}` : `${node.model.connections} link${node.model.connections === 1 ? "" : "s"}`;
+  const matchText = node.model.matchedEntities.length
+    ? `${node.model.matchedEntities.length} match${node.model.matchedEntities.length === 1 ? "" : "es"}`
+    : `${node.model.connections} ${node.model.connections === 1 ? "connection" : "connections"}`;
   return `<g class="graph-node ontology-hub" data-ontology="${esc(node.ontologyId)}" data-node="${esc(node.key)}" data-help="select-ontology" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})" tabindex="0" role="button" aria-label="${esc(`Open ${node.label}`)}">
       <title>${esc(`${node.label}\n${node.model.iri || node.model.name}`)}</title>
       <rect width="${node.w}" height="${node.h}" rx="18"></rect>
-      <text class="ontology-eyebrow" x="16" y="23">${node.model.imported ? "IMPORTED ONTOLOGY" : "LOCAL ONTOLOGY"}</text>
+      <text class="ontology-eyebrow" x="16" y="23">${esc(node.model.role.label.toUpperCase())}</text>
       <text class="graph-node-label" x="16" y="48">${node.lines.map((line, index) => `<tspan x="16" dy="${index ? 16 : 0}">${esc(line)}</tspan>`).join("")}</text>
       <text class="ontology-node-meta" x="16" y="${node.h - 16}">${esc(matchText)} · Open hierarchy →</text>
     </g>`;
 }
 
-function renderOntologyOverview(models, links) {
+function renderOntologyOverview(models, links, unresolved = []) {
   const canvas = byId("canvas");
   const model = buildOntologyOverviewModel(models, links);
   model.view = fitGraphView(model, canvas.clientWidth || 760, canvas.clientHeight || 560);
   state.graph = model;
-  canvas.innerHTML = `<svg class="graph ontology-map" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Ontology map. The workspace connects to ontology hubs, with class, property and individual spokes.">
+  canvas.innerHTML = `<svg class="graph ontology-map" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Ontology map. The workspace connects to ontology sources; grouped connection labels summarize the asserted evidence.">
     <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker><pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern></defs>
     <rect class="graph-backdrop" x="-50000" y="-50000" width="100000" height="100000" fill="url(#graph-dots)"></rect>
     <g class="graph-links">${ontologyOverviewLinksMarkup(model)}</g>
@@ -2911,22 +3413,51 @@ function renderOntologyOverview(models, links) {
   </svg><div class="graph-hint" aria-hidden="true">Select an ontology hub · Drag to pan · Scroll to zoom · Search can find a term inside any ontology</div>`;
 }
 
-function renderOntologyOverviewList(models, links) {
+function renderOntologyOverviewList(models, links, unresolved = []) {
   state.graph = null;
-  const connectionById = new Map();
+  const linksById = new Map();
   for (const link of links) {
-    connectionById.set(link.sourceId, (connectionById.get(link.sourceId) || 0) + link.count);
-    connectionById.set(link.targetId, (connectionById.get(link.targetId) || 0) + link.count);
+    if (!linksById.has(link.sourceId)) linksById.set(link.sourceId, []);
+    if (!linksById.has(link.targetId)) linksById.set(link.targetId, []);
+    linksById.get(link.sourceId).push(link);
+    linksById.get(link.targetId).push(link);
   }
   byId("canvas").innerHTML = `<div class="ontology-card-grid">${models.map((model) => `<article class="ontology-card">
-    <div class="badge ${model.imported ? "" : "local"}">${model.imported ? "Imported" : "Local"}</div>
+    <div class="ontology-card-header"><div class="badge ${model.imported ? "" : "local"}">${esc(model.role.label)}</div>${model.unresolved.length ? `<span class="badge warning">${model.unresolved.length} unresolved</span>` : ""}</div>
     <h2>${esc(model.label)}</h2>
     <p class="ontology-card-iri">${esc(model.iri || model.name)}</p>
-    <div class="ontology-card-counts"><span><b>${model.classes}</b> ${model.classes === 1 ? "class" : "classes"}</span><span><b>${model.objectProperties + model.datatypeProperties + model.annotationProperties}</b> properties</span><span><b>${model.individuals}</b> individuals</span></div>
+    <div class="ontology-card-counts"><span><b>${model.classes}</b> classes</span><span><b>${model.objectProperties + model.datatypeProperties + model.annotationProperties}</b> properties</span><span><b>${model.individuals}</b> individuals</span><span><b>${model.concepts}</b> concepts</span></div>
     ${model.matchedEntities.length ? `<p class="ontology-card-match">Contains ${model.matchedEntities.length} matching ${model.matchedEntities.length === 1 ? "entity" : "entities"}</p>` : ""}
-    <button class="primary" data-ontology="${esc(model.id)}">Open hierarchy</button>
-    <span class="ontology-card-links">${connectionById.get(model.id) || 0} cross-ontology references</span>
+    <button class="primary" data-ontology="${esc(model.id)}">${model.role.id === "value-vocabulary" ? "Browse vocabulary" : "Open source"}</button>
+    ${(linksById.get(model.id) || []).length ? `<details class="source-evidence"><summary>${(linksById.get(model.id) || []).length} meaningful connections</summary>${renderOntologyLinkEvidence(linksById.get(model.id) || [])}</details>` : ""}
+    ${model.unresolved.length ? `<details class="source-evidence warning"><summary>${model.unresolved.length} unresolved ${model.unresolved.length === 1 ? "dependency" : "dependencies"}</summary>${model.unresolved.map((item) => `<div class="evidence-row"><code>${esc(curie(item.targetIri))}</code><span>${esc(item.reason)}</span><button class="small" data-act="import">Import or locate</button></div>`).join("")}</details>` : ""}
   </article>`).join("")}</div>`;
+}
+
+function renderOntologyLinkEvidence(links) {
+  return [...new Map(links.map((link) => [`${link.sourceId}|${link.targetId}`, link])).values()]
+    .map((link) => {
+      const source = state.indexes.ontologySources.get(link.sourceId);
+      const target = state.indexes.ontologySources.get(link.targetId);
+      return `<div class="evidence-row"><b>${esc(source?.label || link.sourceId)} → ${esc(target?.label || link.targetId)}</b>${link.evidence.map((item) =>
+        `<span>${esc(item.relation)} · ${item.count} asserted ${item.count === 1 ? "statement" : "statements"}</span>`
+      ).join("")}<button class="small" data-link-source="${esc(link.sourceId)}" data-link-target="${esc(link.targetId)}" data-help="ontology-link-evidence">Inspect evidence</button></div>`;
+    }).join("");
+}
+
+function openOntologyLinkEvidence(sourceId, targetId) {
+  const link = ontologySourceModels().links.find((item) => item.sourceId === sourceId && item.targetId === targetId);
+  if (!link) return;
+  const source = state.indexes.ontologySources.get(sourceId);
+  const target = state.indexes.ontologySources.get(targetId);
+  openModal("Connection evidence", `
+    <div class="callout"><b>${esc(source?.label || sourceId)} → ${esc(target?.label || targetId)}</b><br>
+      Repeated assertions are grouped by predicate. These are asserted relationships, not inferences.</div>
+    ${link.evidence.map((item) => `<section class="detail-section"><h3>${esc(curie(item.predicate))} · ${item.count}</h3>
+      <div class="evidence-assertions">${item.assertions.map((row) => `<code>${esc(curie(row.subject))} ${esc(curie(row.predicate))} ${esc(curie(row.object))} .</code>`).join("")}</div>
+      ${item.count > item.assertions.length ? `<p class="muted">${item.count - item.assertions.length} additional assertions omitted from this preview.</p>` : ""}
+    </section>`).join("")}`,
+    '<button value="cancel">Close</button>');
 }
 
 function buildOntologyHierarchyGraph(hierarchy) {
@@ -3004,6 +3535,29 @@ function renderOntologyHierarchyList(hierarchy) {
   </button>`).join("") : `<div class="empty-state"><h2>No classes</h2><p>This source does not contain a named OWL class.</p></div>`}</div>`;
 }
 
+function renderVocabularyList(vocabulary) {
+  state.graph = null;
+  byId("canvas").innerHTML = `<div class="vocabulary-list" role="listbox" aria-label="Vocabulary concepts and schemes">
+    ${vocabulary.rows.length ? vocabulary.rows.map((entity) => {
+      const kind = entityKindInSource(entity);
+      const schemes = outgoingValues(entity.iri, SKOS_IN_SCHEME)
+        .filter((term) => term.termType === "NamedNode")
+        .map((term) => preferredLabel(term.value));
+      const notations = (entity.notations || []).map((item) => item.value).join(", ");
+      return `<button class="vocabulary-row ${state.selected === entity.iri ? "selected" : ""}" data-select="${esc(entity.iri)}" role="option" aria-selected="${state.selected === entity.iri}">
+        <span class="entity-kind ${entityEditableInScope(entity) ? "" : "imported"}" data-kind="${kind}">${kindLetter(kind)}</span>
+        <span class="vocabulary-copy">
+          <b>${esc(entity.label)}</b>
+          <code>${esc(curie(entity.iri))}</code>
+          <span>${esc(schemes.length ? `In ${schemes.join(", ")}` : kind === "conceptScheme" ? "Concept scheme" : "No scheme asserted")}</span>
+        </span>
+        ${notations ? `<code class="vocabulary-notation">${esc(notations)}</code>` : `<span class="badge">${kind === "conceptScheme" ? "scheme" : "concept"}</span>`}
+      </button>`;
+    }).join("") : `<div class="empty-state"><h2>No vocabulary match</h2><p>${state.search ? "Try another preferred label, alternate label, notation, CURIE or IRI." : "This source contains no SKOS concepts or concept schemes."}</p></div>`}
+    ${vocabulary.truncated ? `<div class="load-more-row"><b>${vocabulary.rows.length} of ${vocabulary.total}</b> vocabulary entries shown.<button class="small" data-act="load-more-entities">Load next group</button></div>` : ""}
+  </div>`;
+}
+
 function renderRelationList(rows) {
   const groups = new Map();
   for (const row of rows) {
@@ -3016,7 +3570,9 @@ function renderRelationList(rows) {
       const label = other.termType === "NamedNode" ? preferredLabel(other.value) : other.value;
       return `<div class="relation-row">
         <span class="relation-predicate">${esc(curie(row.predicate.value))}</span>
-        <button class="entity-button" data-select="${other.termType === "NamedNode" ? esc(other.value) : ""}" ${other.termType === "NamedNode" ? "" : "disabled"}>${esc(label)}</button>
+        <span>${other.termType === "NamedNode" && !state.indexes.entities.has(other.value)
+          ? `<button class="entity-button" data-act="import">${esc(label)}</button><span class="external-dependency">External dependency not loaded</span>`
+          : `<button class="entity-button" data-select="${other.termType === "NamedNode" ? esc(other.value) : ""}" ${other.termType === "NamedNode" ? "" : "disabled"}>${esc(label)}</button>`}</span>
         <span class="badge">${row.direction === "in" ? "incoming" : "outgoing"}</span>
       </div>`;
     }).join("")}</section>`).join("")
@@ -3094,7 +3650,9 @@ function buildGraphModel(rows) {
       const key = named ? other.value : `literal:${index}:${other.value}`;
       if (!nodes.has(key)) {
         const entity = named ? state.indexes.entities.get(other.value) : null;
-        addNode(key, named ? other.value : null, named ? entity?.label || preferredLabel(other.value) : other.value);
+        addNode(key, named ? other.value : null, named ? entity?.label || preferredLabel(other.value) : other.value, {
+          unresolved: Boolean(named && !entity),
+        });
         const hierarchy = GRAPH_HIERARCHY.has(row.relation);
         groups[hierarchy ? (row.direction === "out" ? "up" : "down") : (row.direction === "out" ? "right" : "left")].push(nodes.get(key));
       }
@@ -3179,14 +3737,14 @@ function graphLinksMarkup(model) {
 
 function graphNodeMarkup(node) {
   const entity = node.iri ? state.indexes.entities.get(node.iri) : null;
-  const kind = entity ? (node.external ? entityKind(entity) : entityKindInSource(entity)) : "expression";
+  const kind = entity ? (node.external ? entityKind(entity) : entityKindInSource(entity)) : node.iri ? "unknown" : "expression";
   const title = node.iri ? `${node.label}\n${node.iri}` : node.label;
   const editable = entityEditableInScope(entity);
-  return `<g class="graph-node ${node.selected ? "selected" : ""} ${node.searchMatch ? "search-match" : ""} ${node.external ? "external-context" : ""} ${editable ? "" : "imported"}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.iri || "")}" data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${node.external ? ", related external ontology" : editable ? "" : ", imported"}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
+  return `<g class="graph-node ${node.selected ? "selected" : ""} ${node.searchMatch ? "search-match" : ""} ${node.external ? "external-context" : ""} ${node.unresolved ? "unresolved-context" : editable ? "" : "imported"}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.unresolved ? "" : node.iri || "")}" ${node.unresolved ? `data-unresolved="${esc(node.iri)}"` : ""} data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${node.unresolved ? ", external dependency not loaded" : node.external ? ", related external ontology" : editable ? "" : ", imported"}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
       <title>${esc(title)}</title>
       <rect width="${node.w}" height="${node.h}" rx="10"></rect>
       <text class="graph-node-label" x="14" y="24">${node.lines.map((line, index) => `<tspan x="14" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
-      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}${node.external ? " · external context" : node.externalRelations ? ` · ${node.externalRelations} cross-source` : ""}</text>
+      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}${node.unresolved ? " · external dependency not loaded" : node.external ? " · external context" : node.externalRelations ? ` · ${node.externalRelations} cross-source` : ""}</text>
     </g>`;
 }
 
@@ -3196,10 +3754,40 @@ function fitGraphView(model, width, height) {
   const maxX = Math.max(...nodes.map((node) => node.x + node.w / 2)) + 48;
   const minY = Math.min(...nodes.map((node) => node.y - node.h / 2)) - 48;
   const maxY = Math.max(...nodes.map((node) => node.y + node.h / 2)) + 48;
-  const scale = Math.max((maxX - minX) / width, (maxY - minY) / height, 1);
+  const scale = Math.min(Math.max((maxX - minX) / width, (maxY - minY) / height, 1), 1.25);
   const w = width * scale;
   const h = height * scale;
   return { x: (minX + maxX) / 2 - w / 2, y: (minY + maxY) / 2 - h / 2, w, h };
+}
+
+function defaultListLayout(context, data = {}) {
+  const viewportWidth = typeof innerWidth === "number" ? innerWidth : 1024;
+  const narrow = viewportWidth <= 760;
+  if (context === "overview") {
+    return narrow
+      || (data.models?.length || 0) > 8
+      || (data.links?.length || 0) > 18
+      || (data.unresolved?.length || 0) > 6;
+  }
+  if (context === "hierarchy") return narrow || (data.classCount || 0) > 64;
+  if (context === "vocabulary") return narrow || (data.total || 0) > 24;
+  return narrow;
+}
+
+function focusGraphSelection() {
+  const node = state.graph?.nodes.get(state.selected);
+  if (!node || !state.graph.view) return false;
+  const canvas = byId("canvas");
+  const width = canvas.clientWidth || 680;
+  const height = canvas.clientHeight || 520;
+  state.graph.view = {
+    x: node.x - width / 2,
+    y: node.y - height / 2,
+    w: width,
+    h: height,
+  };
+  applyGraphView();
+  return true;
 }
 
 function applyGraphView() {
@@ -3396,6 +3984,7 @@ function bindGraphInteractions() {
       svg.classList.remove("dragging-node", "panning");
       if (!moved) {
         if (nodeEl?.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
+        else if (nodeEl?.dataset.unresolved) openImport();
         else if (nodeEl?.dataset.select) selectEntity(nodeEl.dataset.select);
         return;
       }
@@ -3415,11 +4004,26 @@ function bindGraphInteractions() {
     zoomGraph(Math.exp(event.deltaY * 0.0015), point.x, point.y);
   }, { passive: false });
   canvas.addEventListener("keydown", (event) => {
+    const listRows = [...canvas.querySelectorAll(".vocabulary-row,.hierarchy-row")];
+    const listIndex = listRows.indexOf(document.activeElement);
+    if (listIndex >= 0 && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const next = { ArrowDown: listIndex + 1, ArrowUp: listIndex - 1, Home: 0, End: listRows.length - 1 }[event.key];
+      listRows[Math.max(0, Math.min(listRows.length - 1, next))].focus();
+      return;
+    }
     if (!state.graph || !event.target.closest("svg.graph")) return;
+    const link = event.target.closest("[data-link-source][data-link-target]");
+    if (link && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      openOntologyLinkEvidence(link.dataset.linkSource, link.dataset.linkTarget);
+      return;
+    }
     const nodeEl = event.target.closest(".graph-node");
     if (nodeEl && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       if (nodeEl.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
+      else if (nodeEl.dataset.unresolved) openImport();
       else if (nodeEl.dataset.select) selectEntity(nodeEl.dataset.select);
       return;
     }
@@ -3510,26 +4114,39 @@ function renderDetails() {
 
 function renderRelationDetail(kind, parents, children, equivalents, domains, ranges, entity) {
   const termChips = (terms, empty) => terms.length
-    ? `<div class="chip-row">${terms.filter((term) => term.termType !== "BlankNode").map((term) => `<button class="chip" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`).join("")}</div>`
+    ? `<div class="chip-row">${terms.filter((term) => term.termType !== "BlankNode").map((term) =>
+      term.termType === "NamedNode" && !state.indexes.entities.has(term.value)
+        ? `<button class="chip unresolved-chip" data-act="import">${esc(termLabel(term))}<span class="external-dependency">External dependency not loaded</span></button>`
+        : `<button class="chip" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`
+    ).join("")}</div>`
     : `<p class="muted">${empty}</p>`;
   const restricted = state.indexes.outgoing.get(entity.iri) || [];
   const expressionRows = restricted
     .filter((row) => row.object.termType === "BlankNode" && [RDFS_SUBCLASS, OWL + "equivalentClass"].includes(row.predicate.value))
     .map((row) => describeBlankExpression(row.object.value))
     .filter(Boolean);
+  const vocabularyRelations = kind === "concept" || kind === "conceptScheme"
+    ? `<div><strong>Broader</strong>${termChips(outgoingValues(entity.iri, SKOS_BROADER), "No broader concept asserted.")}</div>
+       <div><strong>Narrower</strong>${termChips(incomingValues(entity.iri, SKOS_BROADER).concat(outgoingValues(entity.iri, SKOS_NARROWER)), "No narrower concept asserted.")}</div>
+       <div><strong>Related</strong>${termChips(outgoingValues(entity.iri, SKOS_RELATED), "No related concept asserted.")}</div>
+       <div><strong>Scheme</strong>${termChips(outgoingValues(entity.iri, SKOS_IN_SCHEME), "No concept scheme asserted.")}</div>`
+    : "";
   return `<section class="detail-section">
-      <h3>${kind === "class" ? "Parents and children" : kind === "individual" ? "Assertions" : "Hierarchy and usage"}</h3>
+      <h3>${["concept", "conceptScheme"].includes(kind) ? "Vocabulary relationships" : kind === "class" ? "Parents and children" : kind === "individual" ? "Assertions" : "Hierarchy and usage"}</h3>
       <div class="stack">
-        <div><strong>Parents</strong>${termChips(parents, "No direct asserted parent.")}</div>
+        ${vocabularyRelations || `<div><strong>Parents</strong>${termChips(parents, "No direct asserted parent.")}</div>
         <div><strong>Children</strong>${termChips(children, "No direct asserted child.")}</div>
-        <div><strong>Equivalent</strong>${termChips(equivalents, "No direct equivalence asserted.")}</div>
+        <div><strong>Equivalent</strong>${termChips(equivalents, "No direct equivalence asserted.")}</div>`}
         ${expressionRows.length ? `<div><strong>Expressions</strong><div class="chip-row">${expressionRows.map((value) => `<span class="chip">${esc(value)}</span>`).join("")}</div></div>` : ""}
-        ${kind !== "individual" && kind !== "class" ? `<div><strong>Domain</strong>${termChips(domains, "No domain asserted.")}</div><div><strong>Range</strong>${termChips(ranges, "No range asserted.")}</div>` : ""}
+        ${["objectProperty", "datatypeProperty", "annotationProperty"].includes(kind) ? `<div><strong>Domain</strong>${termChips(domains, "No domain asserted.")}</div><div><strong>Range</strong>${termChips(ranges, "No range asserted.")}</div>` : ""}
       </div>
     </section>`;
 }
 
 function renderEditorActions(kind) {
+  if (kind === "concept" || kind === "conceptScheme") {
+    return `<p class="muted">SKOS browsing is supported. Concept editing remains read-only in the CCH navigation slice.</p>`;
+  }
   if (kind === "class") {
     return `<div class="button-row">
       <button class="small" data-act="add-parent" data-help="add-parent">Add parent</button>
@@ -3584,6 +4201,7 @@ function renderFinding(item) {
 
 function render() {
   if (!state.project) return;
+  renderMobileRegion();
   renderStatus();
   renderNavigator();
   renderCanvas();
@@ -3595,9 +4213,9 @@ function render() {
 function openNewWorkspace() {
   openModal("Create workspace", `
     <div class="form-grid">
-      <label for="workspace-title">Title</label><input id="workspace-title" name="title" value="Untitled ontology" autocomplete="off">
+      <label for="workspace-title">Title</label><input id="workspace-title" name="title" value="Untitled ontology" autocomplete="off" required>
       <label for="workspace-description">Description</label><textarea id="workspace-description" name="description"></textarea>
-      <label for="workspace-base">Base IRI</label><input id="workspace-base" name="base" value="https://example.org/ontology/">
+      <label for="workspace-base">Base IRI</label><input id="workspace-base" name="base" type="url" value="https://example.org/ontology/" required>
       <span class="field-help">New terms receive opaque stable IRIs under this base. Labels never become identifiers.</span>
     </div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-new-workspace">Create workspace</button>');
@@ -3614,6 +4232,7 @@ function openWorkspaceMenu() {
       <button data-act="add-module">Add module</button>
       <button data-act="namespaces">Manage namespaces</button>
       <button data-act="workspace-settings">Workspace settings</button>
+      <button data-act="copy-workspace-link">Copy workspace view link</button>
       <button data-act="run-checks">Run structural checks</button>
       <button data-act="reopen">Reopen exported workspace ZIP</button>
       <button data-act="recover">Revert to session start${state.sessionStartedAt ? ` · tab opened ${esc(new Date(state.sessionStartedAt).toLocaleTimeString())}` : ""}</button>
@@ -3738,7 +4357,7 @@ async function deleteCloudWorkspace(id) {
 function openAddModule() {
   openModal("Add module", `
     <div class="form-grid">
-      <label for="module-name">Module name</label><input id="module-name" name="name" value="domain" pattern="[A-Za-z0-9_-]+" required>
+      <label for="module-name">Module name</label><input id="module-name" name="name" value="domain" pattern="[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*" required>
       <span class="field-help">A module becomes a separate Turtle document. The UI edits one module at a time.</span>
     </div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-add-module">Add module</button>');
@@ -3747,10 +4366,10 @@ function openAddModule() {
 function openWorkspaceSettings() {
   openModal("Workspace settings", `
     <div class="form-grid">
-      <label>Title</label><input name="title" value="${esc(state.project.title)}">
+      <label>Title</label><input name="title" value="${esc(state.project.title)}" required>
       <label>Description</label><textarea name="description">${esc(state.project.description)}</textarea>
-      <label>Base IRI</label><input name="base" value="${esc(state.project.baseIRI)}">
-      <label>IRI pattern</label><input name="pattern" value="${esc(state.project.allocation.pattern)}">
+      <label>Base IRI</label><input name="base" type="url" value="${esc(state.project.baseIRI)}" required>
+      <label>IRI pattern</label><input name="pattern" value="${esc(state.project.allocation.pattern)}" required>
       <span class="field-help">The literal <code>{n}</code> is replaced by the padded counter. Example: <code>${esc(state.project.allocation.patternExample)}</code></span>
       <label>Graph neighbor limit</label><input name="graphLimit" type="number" min="1" max="200" value="${state.project.preferences.graphLimit}">
       <label>Checks after edits</label><input name="autoCheck" type="checkbox" ${state.project.preferences.autoCheck ? "checked" : ""}>
@@ -3772,8 +4391,8 @@ function openNamespaces() {
 function openNamespaceEdit(prefix = "", iri = "") {
   openModal(prefix ? `Edit ${prefix}:` : "Add namespace", `
     <div class="form-grid">
-      <label>Prefix</label><input name="prefix" value="${esc(prefix)}" pattern="[A-Za-z][A-Za-z0-9_-]*">
-      <label>IRI</label><input name="iri" value="${esc(iri)}">
+      <label>Prefix</label><input name="prefix" value="${esc(prefix)}" pattern="[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*" required>
+      <label>IRI</label><input name="iri" type="url" value="${esc(iri)}" required>
       <span class="field-help">Duplicate prefixes, duplicate IRIs and reserved RDF/OWL mappings are refused.</span>
     </div>`,
     `<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-namespace" data-original="${esc(prefix)}">Save</button>`);
@@ -3783,8 +4402,8 @@ function openAddEntity() {
   openModal("Add entity", `
     <div class="form-grid">
       <label>Kind</label><select name="kind"><option value="class">Class</option><option value="individual">Named individual</option><option value="objectProperty">Object property</option><option value="datatypeProperty">Datatype property</option><option value="annotationProperty">Annotation property</option></select>
-      <label>Label</label><input name="label" autocomplete="off" autofocus>
-      <label>IRI</label><input name="iri" placeholder="Leave blank to allocate an opaque stable IRI">
+      <label>Label</label><input name="label" autocomplete="off" autofocus required>
+      <label>IRI</label><input name="iri" type="url" placeholder="Leave blank to allocate an opaque stable IRI">
       <label>Definition</label><textarea name="definition"></textarea>
       <span class="field-help">Recommended default IRI pattern: <code>${esc(state.project.baseIRI)}TERM_000001</code></span>
     </div>`,
@@ -3833,7 +4452,7 @@ function openRestriction() {
     <div class="form-grid">
       <label>Property</label><select name="property">${objectOptions(["objectProperty", "datatypeProperty"])}</select>
       <label>Quantifier</label><select name="operator"><option value="some">some values from</option><option value="only">only values from</option><option value="value">has value</option><option value="min">minimum cardinality</option><option value="max">maximum cardinality</option><option value="exactly">exact cardinality</option></select>
-      <label>Class / value</label><input name="filler" list="entity-options"><datalist id="entity-options">${[...state.indexes.entities.values()].map((entity) => `<option value="${esc(entity.iri)}">${esc(entity.label)}</option>`).join("")}</datalist>
+      <label>Class / value</label><input name="filler" list="entity-options" required><datalist id="entity-options">${[...state.indexes.entities.values()].map((entity) => `<option value="${esc(entity.iri)}">${esc(entity.label)}</option>`).join("")}</datalist>
       <label>Number</label><input name="cardinality" type="number" min="0" value="1">
     </div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-restriction">Add restriction</button>');
@@ -3843,7 +4462,7 @@ function openExpression() {
   openModal("Equivalent-class expression", `
     <div class="callout warn">This is a necessary-and-sufficient definition. A reasoner may classify other entities under ${esc(preferredLabel(state.selected))}.</div>
     <div class="form-grid">
-      <label>Manchester expression</label><textarea name="expression" placeholder="ex:Vehicle and ex:hasPart some ex:Battery"></textarea>
+      <label>Manchester expression</label><textarea name="expression" required placeholder="ex:Vehicle and ex:hasPart some ex:Battery"></textarea>
       <span class="field-help">Supported: class IRIs/CURIEs, <code>some</code>, <code>only</code>, <code>value</code>, <code>and</code>, <code>or</code>, <code>not</code>, <code>min/max/exactly N</code>. Use CURIEs with declared prefixes.</span>
     </div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-expression">Save expression</button>');
@@ -3852,7 +4471,7 @@ function openExpression() {
 function openPropertyChain() {
   openModal("Add property chain", `
     <div class="callout"><b>Order matters.</b> The first property followed by the second implies this selected property.</div>
-    <div class="form-grid"><label>Chain</label><textarea name="chain" placeholder="ex:locatedIn, ex:partOf"></textarea><span class="field-help">Enter two or more property CURIEs, separated by commas.</span></div>`,
+    <div class="form-grid"><label>Chain</label><textarea name="chain" required placeholder="ex:locatedIn, ex:partOf"></textarea><span class="field-help">Enter two or more property CURIEs, separated by commas.</span></div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="confirm-property-chain">Add chain</button>');
 }
 
@@ -3862,7 +4481,7 @@ function openChangeIri() {
   ).length;
   openModal("Change entity IRI", `
     <div class="callout warn"><b>This rewrites local references.</b> ${references} asserted statements currently mention this IRI. Imported ontologies remain unchanged and are checked afterward.</div>
-    <div class="form-grid"><label>Current IRI</label><input value="${esc(state.selected)}" disabled><label>Replacement IRI</label><input name="iri" value="${esc(state.project.baseIRI)}TERM_000000"></div>`,
+    <div class="form-grid"><label>Current IRI</label><input value="${esc(state.selected)}" disabled><label>Replacement IRI</label><input name="iri" type="url" required value="${esc(state.project.baseIRI)}TERM_000000"></div>`,
     '<button value="cancel">Cancel</button><button type="button" class="primary danger" data-act="confirm-change-iri">Preview and rewrite</button>');
 }
 
@@ -3884,9 +4503,10 @@ function openCharacteristics() {
 
 function openImport() {
   openModal("Import ontology sources", `
+    ${state.importSession ? `<div class="callout warn"><b>${state.importSession.rows.length} selected ${state.importSession.rows.length === 1 ? "file is" : "files are"} retained.</b>    <button type="button" class="small" data-act="import-show-review" data-help="import-show-review">Return to inventory</button></div>` : ""}
     <section><h3>Local Turtle</h3><div class="drop-zone" id="drop-zone">Drop one or more <code>.ttl</code> or <code>.turtle</code> files here.<br><input type="file" id="import-files" accept=".ttl,.turtle,text/turtle" multiple aria-label="Choose Turtle files to import"></div></section>
-    <section style="margin-top:18px"><h3 id="import-paste-heading">Paste Turtle</h3><textarea name="paste" aria-labelledby="import-paste-heading" style="width:100%;min-height:140px"></textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
-    <section style="margin-top:18px"><h3 id="import-url-heading">Public URL</h3><div class="navigator-row"><input name="url" type="url" aria-labelledby="import-url-heading" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
+    <section style="margin-top:18px"><h3 id="import-paste-heading">Paste Turtle</h3><textarea name="paste" required aria-labelledby="import-paste-heading" style="width:100%;min-height:140px">${esc(state.importDraft.paste || "")}</textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
+    <section style="margin-top:18px"><h3 id="import-url-heading">Public URL</h3><div class="navigator-row"><input name="url" type="url" required value="${esc(state.importDraft.url || "")}" aria-labelledby="import-url-heading" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
     <section style="margin-top:18px"><h3>Curated release-pinned presets</h3><div class="preset-grid">${PRESETS.map((preset) => `<article class="preset-card"><h3>${esc(preset.name)}</h3><p>${esc(preset.release)} · verified 2026-11-29</p><button data-preset="${esc(preset.id)}">Import preset</button></article>`).join("")}</div></section>
     <div class="callout warn">Imports are read-only and committed as one transaction. A parse, dependency or unsupported-blank-node failure leaves the prior workspace unchanged.</div>`,
     '<button value="cancel">Close</button>');
@@ -3965,8 +4585,18 @@ function movePaletteSelection(delta) {
 
 /* ── Event handlers ───────────────────────────────────────────────────────── */
 
+const FORM_ACTIONS = new Set([
+  "confirm-new-workspace", "confirm-add-module", "confirm-add-entity",
+  "save-label", "save-definition", "confirm-relation", "confirm-restriction",
+  "confirm-expression", "confirm-change-iri", "confirm-deprecate",
+  "confirm-property-chain", "save-characteristics", "save-workspace-settings",
+  "save-namespace", "import-paste-module", "import-paste-readonly", "import-url",
+  "confirm-waive", "confirm-remove-prefix",
+]);
+
 async function performAction(action, target) {
   try {
+    if (FORM_ACTIONS.has(action) && target.closest?.("#modal") && !validateModalForm(action)) return;
     switch (action) {
       case "cloud-menu": openCloudMenu(); break;
       case "cloud-save": await withBusy("Saving cloud checkpoint…", saveWorkspaceToCloud); break;
@@ -3995,7 +4625,10 @@ async function performAction(action, target) {
       case "redo": redo(); break;
       case "run-checks": runQualityChecks(); openQc(); break;
       case "dismiss-banner": setBanner(""); break;
-      case "close-details": byId("details").classList.add("closed"); break;
+      case "close-details":
+        if (window.matchMedia?.("(max-width:760px)").matches) setMobileRegion("canvas");
+        else byId("details").classList.add("closed");
+        break;
       case "edit-label":
         openModal("Rename label", `<div class="form-grid"><label>Label</label><input name="label" value="${esc(preferredLabel(state.selected))}"></div>`,
           '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="save-label">Save label</button>');
@@ -4025,6 +4658,10 @@ async function performAction(action, target) {
       case "property-chain": openPropertyChain(); break;
       case "characteristics": openCharacteristics(); break;
       case "copy": await navigator.clipboard.writeText(target.dataset.copy || ""); showToast("Copied."); break;
+      case "copy-workspace-link":
+        await navigator.clipboard.writeText(navigationUrl());
+        showToast("Workspace view link copied. It works only where this local or cloud workspace is available.");
+        break;
       case "copy-entity-turtle": await exportSelectedTurtle(); closeModal(); break;
       case "change-iri": openChangeIri(); break;
       case "deprecate": openDeprecate(); break;
@@ -4045,6 +4682,9 @@ async function performAction(action, target) {
         break;
       case "zoom-in": zoomGraph(0.8); break;
       case "zoom-out": zoomGraph(1.25); break;
+      case "focus-selection":
+        if (!focusGraphSelection()) showToast("Select an entity, then show Graph to focus it.");
+        break;
       case "reset-view":
         if (state.selected) forgetGraphLayout(state.selected);
         state.graph = null;
@@ -4121,18 +4761,46 @@ async function performAction(action, target) {
       case "import-paste-readonly": {
         const text = formValue("paste");
         if (!text.trim()) throw new Error("Paste Turtle before importing.");
-        await importSources([{ name: "pasted.ttl", text }], action.endsWith("module") ? "module" : "import");
-        closeModal(); break;
+        state.importDraft.paste = text;
+        const committed = await importSources([{ name: "pasted.ttl", text }], action.endsWith("module") ? "module" : "import");
+        if (committed) closeModal();
+        break;
       }
       case "import-url": {
         const url = formValue("url").trim();
         if (!url) throw new Error("Enter a public URL.");
-        await withBusy(`Downloading and parsing ${url}…`, async () => {
-          const response = await fetch(url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
-          if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-          await importSources([{ name: url.split("/").pop() || "import.ttl", text: await response.text(), url }]);
-        });
-        closeModal(); break;
+        state.importDraft.url = url;
+        try {
+          const committed = await withBusy(`Downloading and parsing ${url}…`, async () => {
+            const response = await fetch(url, { headers: { Accept: "text/turtle,text/plain,*/*" } });
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+            return importSources([{ name: url.split("/").pop() || "import.ttl", text: await response.text(), url }]);
+          });
+          if (committed) closeModal();
+        } catch (error) {
+          reportError(new Error(`${error?.message || error}. Direct browser fetch failed. Download the ontology and use Local Turtle; the workspace is unchanged.`));
+        }
+        break;
+      }
+      case "import-show-review":
+        if (state.importSession) renderImportReview(state.importSession);
+        break;
+      case "import-edit-selection":
+        openImport();
+        break;
+      case "import-remove-failing": {
+        const review = state.importSession;
+        if (!review) break;
+        const committed = await importSources(review.candidates, review.kind, { allowPartial: true });
+        if (committed) closeModal();
+        break;
+      }
+      case "import-supported-only": {
+        const review = state.importSession;
+        if (!review) break;
+        const committed = await commitImportCandidates(review.candidates, review.kind);
+        if (committed) closeModal();
+        break;
       }
       case "export-workspace": await exportWorkspaceZip(); break;
       case "export-module": await exportModule(activeModule()); break;
@@ -4236,16 +4904,15 @@ function reportError(error) {
   const modal = byId("modal");
   // Inside an open dialog the error belongs next to the fields that caused it, announced once.
   if (modal?.open && byId("modal-body")) {
-    let slot = byId("modal-error");
-    if (!slot) {
-      slot = document.createElement("div");
-      slot.id = "modal-error";
-      slot.className = "callout error";
-      slot.setAttribute("role", "alert");
-      byId("modal-body").prepend(slot);
-    }
-    slot.textContent = message;
-    slot.scrollIntoView({ block: "nearest" });
+    byId("modal-error")?.remove();
+    const slot = document.createElement("div");
+    slot.id = "modal-error";
+    slot.className = "callout error error-summary";
+    slot.tabIndex = -1;
+    slot.setAttribute("role", "alert");
+    slot.innerHTML = `<b>Action could not be completed.</b><p>${esc(message)}</p><p class="muted">Entered values are still here.</p>`;
+    byId("modal-body").prepend(slot);
+    slot.focus();
     return;
   }
   showToast(message, "error");
@@ -4275,9 +4942,11 @@ async function init() {
     state.sessionStartedAt = new Date().toISOString();
     await idbSet("recovery", { project: serializableProject(), savedAt: state.sessionStartedAt });
     bindEvents();
-    render();
+    state.navigationReady = true;
+    applyNavigationUrl();
     if (!restored) await persistProject();
     if (state.project.preferences.autoCheck) runQualityChecks();
+    window.history?.replaceState?.(navigationHistoryState(), "", navigationUrl());
   } catch (error) {
     reportError(error);
     setBanner(`Ontology Studio could not initialize: ${esc(error.message)}`, "error");
@@ -4367,9 +5036,17 @@ function bindEvents() {
   byId("modal").addEventListener("close", () => {
     hideHelp();
     if (document.body) ["toasts", "tooltip"].forEach((id) => document.body.appendChild(byId(id)));
+    const opener = state.modalOpener;
+    state.modalOpener = null;
+    setTimeout(() => opener?.isConnected && opener.focus(), 0);
   });
+  byId("modal").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    requestCloseModal();
+  });
+  window.addEventListener("popstate", (event) => applyNavigationUrl(event.state));
   byId("entity-list").addEventListener("keydown", (event) => {
-    const rows = [...byId("entity-list").querySelectorAll(".entity-row")];
+    const rows = [...byId("entity-list").querySelectorAll(".entity-row,.ontology-row")];
     const index = rows.indexOf(document.activeElement);
     if (index < 0) return;
     const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
@@ -4378,17 +5055,38 @@ function bindEvents() {
     rows[Math.max(0, Math.min(rows.length - 1, next))].focus();
   });
   document.addEventListener("click", async (event) => {
+    const modalDismiss = event.target.closest('#modal [value="cancel"]');
+    if (modalDismiss) {
+      event.preventDefault();
+      requestCloseModal();
+      return;
+    }
     const tab = event.target.closest("[data-view]");
     if (tab) {
       state.mode = tab.dataset.view;
       state.selected = null;
+      syncNavigationUrl();
       render();
       return;
     }
     const layout = event.target.closest("[data-layout]");
     if (layout) {
+      state.layoutManual = true;
       state.layout = layout.dataset.layout;
+      syncNavigationUrl();
       renderCanvas();
+      return;
+    }
+    const mobileRegion = event.target.closest(".mobile-regions [data-mobile-region]");
+    if (mobileRegion) {
+      event.preventDefault();
+      setMobileRegion(mobileRegion.dataset.mobileRegion);
+      return;
+    }
+    const linkEvidence = event.target.closest("[data-link-source][data-link-target]");
+    if (linkEvidence) {
+      event.preventDefault();
+      openOntologyLinkEvidence(linkEvidence.dataset.linkSource, linkEvidence.dataset.linkTarget);
       return;
     }
     const ontology = event.target.closest("[data-ontology]");
@@ -4434,8 +5132,8 @@ function bindEvents() {
     }
     if (event.target.id === "import-files" && event.target.files?.length) {
       try {
-        await importSources(await readFileSources(event.target.files));
-        closeModal();
+        const committed = await importSources(await readFileSources(event.target.files));
+        if (committed) closeModal();
       } catch (error) { reportError(error); }
     }
   });
@@ -4445,6 +5143,7 @@ function bindEvents() {
     state.listLimit = 300;
     renderNavigator();
     renderCanvas();
+    syncNavigationUrl(true);
   }, 80));
   byId("search-definitions").addEventListener("change", (event) => {
     state.searchDefinitions = event.target.checked;
@@ -4453,6 +5152,16 @@ function bindEvents() {
   });
 
   document.addEventListener("input", (event) => {
+    if (event.target.closest("#modal") && event.target.name === "paste") state.importDraft.paste = event.target.value;
+    if (event.target.closest("#modal") && event.target.name === "url") state.importDraft.url = event.target.value;
+    if (event.target.closest("#modal") && event.target.name) {
+      event.target.removeAttribute("aria-invalid");
+      byId(`${event.target.id}-error`)?.remove();
+      const errorId = `${event.target.id}-error`;
+      const describedBy = (event.target.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && id !== errorId);
+      if (describedBy.length) event.target.setAttribute("aria-describedby", describedBy.join(" "));
+      else event.target.removeAttribute("aria-describedby");
+    }
     if (event.target.id === "command-search") {
       const query = event.target.value.toLowerCase();
       byId("modal").querySelectorAll(".palette-result").forEach((row) => {
@@ -4516,6 +5225,25 @@ function bindEvents() {
     scheduleHelp(help?.dataset.help || action?.dataset.act || (edge ? "relation-edge" : ""), rect.left, rect.bottom);
   });
   document.addEventListener("focusout", cancelHelp);
+  byId("modal-body").addEventListener("focusout", (event) => {
+    const control = event.target;
+    if (!control.name || !modalControls().includes(control)) return;
+    const message = controlErrorText(control);
+    if (!message) return;
+    if (!control.id) control.id = `modal-${control.name}-field`;
+    control.setAttribute("aria-invalid", "true");
+    const existing = byId(`${control.id}-error`);
+    existing?.remove();
+    const inline = document.createElement("span");
+    inline.id = `${control.id}-error`;
+    inline.className = "field-error";
+    inline.textContent = message;
+    control.setAttribute("aria-describedby", [...new Set([
+      ...(control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean),
+      inline.id,
+    ])].join(" "));
+    control.insertAdjacentElement("afterend", inline);
+  });
 
   byId("modal-body").addEventListener("dragover", (event) => {
     if (event.target.closest("#drop-zone")) {
@@ -4528,7 +5256,7 @@ function bindEvents() {
     const zone = event.target.closest("#drop-zone");
     if (!zone) return;
     event.preventDefault(); zone.classList.remove("drag");
-    try { await importSources(await readFileSources(event.dataTransfer.files)); closeModal(); }
+    try { const committed = await importSources(await readFileSources(event.dataTransfer.files)); if (committed) closeModal(); }
     catch (error) { reportError(error); }
   });
 }
