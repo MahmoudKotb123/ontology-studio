@@ -126,6 +126,7 @@ try {
     "createZip",
     "readZip",
     "curie",
+    "displayIdentifier",
     "setEntityAnnotation",
     "ontologySourceModels",
     "visibleOntologies",
@@ -138,8 +139,19 @@ try {
     "importSources",
     "defaultListLayout",
     "fitGraphView",
+    "graphLayoutReadable",
+    "graphMeta",
+    "graphNodeMeta",
+    "appendItems",
     "navigationUrl",
     "selectOntology",
+    "ontologyDefaultMode",
+    "predicateName",
+    "individualCardFacts",
+    "individualCardFactKind",
+    "entityCardFacts",
+    "cardEmbedsRow",
+    "canvasGraphViewport",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
@@ -289,12 +301,46 @@ cc:Referenced rdfs:label "Referenced only"@en .
   a.eq("synthetic workspace classifies a value vocabulary by role", valueModel?.role.id, "value-vocabulary");
   a.eq("synthetic workspace classifies content modules distinctly", productModel?.role.id, "imported-ontology");
   a.ok("source-imported prefixes compact full IRIs", app.curie("https://ontology.example/product/value/PetBottle") === "value:PetBottle");
+  a.ok("unmapped IRIs use an explicit compact identifier", app.displayIdentifier("https://outside.example/opaque") === "…/opaque");
+  a.eq("declared properties use their ontology label", app.predicateName("https://ontology.example/product/hasFlavour"), "has flavour");
+  const cardFacts = app.individualCardFacts([
+    { termType: "NamedNode", value: "https://ontology.example/product/Product" },
+    { termType: "NamedNode", value: "http://www.w3.org/2002/07/owl#NamedIndividual" },
+  ], [
+    { direction: "out", relation: "has package", predicate: { value: "https://ontology.example/synthetic/hasPackage" }, object: { termType: "NamedNode", value: "https://ontology.example/product/Pack" } },
+    { direction: "out", relation: "identifier", predicate: { value: "http://purl.org/dc/terms/identifier" }, object: { termType: "Literal", value: "SKU-1" } },
+  ]);
+  a.eq("individual graph card exposes class types", cardFacts.types, ["Product"]);
+  a.eq("individual graph card groups object properties", cardFacts.objectProperties[0].label, "has package");
+  a.eq("annotation metadata stays out of individual graph cards", cardFacts.datatypeProperties.length, 0);
+  a.eq("declared object property is embedded in the individual card", app.individualCardFactKind({
+    predicate: { value: "https://ontology.example/synthetic/hasPackage" },
+    object: { termType: "NamedNode" },
+  }), "objectProperties");
+  const propertyCardFacts = app.entityCardFacts("datatypeProperty", [], [
+    { direction: "out", relation: "domain", predicate: { value: "http://www.w3.org/2000/01/rdf-schema#domain" }, object: { termType: "NamedNode", value: "https://ontology.example/product/Product" } },
+    { direction: "out", relation: "source", predicate: { value: "http://purl.org/dc/terms/source" }, object: { termType: "Literal", value: "reviewed fixture" } },
+  ]);
+  a.eq("property graph card contains outgoing named relationships", propertyCardFacts.relationships[0].label, "domain");
+  a.eq("property graph card contains outgoing literal values", propertyCardFacts.values[0].label, "source");
+  a.ok("outgoing property relation is embedded", app.cardEmbedsRow("datatypeProperty", {
+    direction: "out",
+    object: { termType: "NamedNode" },
+  }));
+  a.ok("incoming class usage is embedded in a class card", app.cardEmbedsRow("class", {
+    direction: "in",
+    subject: { termType: "NamedNode" },
+    object: { termType: "NamedNode" },
+  }));
   a.ok("ontology map reports unresolved OWL imports", syntheticOverview.unresolved.some((item) =>
     item.sourceId === app.state.project.modules[0].id && item.targetIri.endsWith("/missing.owl")
   ));
   a.ok("ontology map identifies unloaded external reference terms", syntheticOverview.unresolved.some((item) =>
     item.reason === "External dependency not loaded" && item.targetIri.endsWith("/PackagingConcept")
   ));
+  a.eq("individual-only sources open in ABox", app.ontologyDefaultMode({ individuals: 10 }), "ABox");
+  a.eq("property-only sources open in RBox", app.ontologyDefaultMode({ objectProperties: 2 }), "RBox");
+  a.eq("class sources retain TBox as the default", app.ontologyDefaultMode({ classes: 2, individuals: 10 }), "TBox");
   const productCoreLink = syntheticOverview.links.find((link) => link.sourceId === "synthetic-product" && link.targetId === "synthetic-core");
   a.ok("ontology map aggregates repeated source-pair links", productCoreLink?.count > 1 && productCoreLink.relations.length >= 2);
   a.ok("ontology link evidence groups assertions by predicate", productCoreLink?.evidence.every((item) => item.count > 0 && item.assertions.length > 0));
@@ -333,7 +379,49 @@ cc:Referenced rdfs:label "Referenced only"@en .
       ["b", { x: 3000, y: 0, w: 200, h: 70 }],
     ]),
   }, 800, 500);
-  a.ok("graph fitting preserves a measured readable scale ceiling", fitted.w <= 800 * 1.25);
+  a.ok("graph fitting contains the leftmost node", fitted.x <= -148);
+  a.ok("graph fitting contains the rightmost node", fitted.x + fitted.w >= 3148);
+  a.eq("wide graphs fail the readability threshold", app.graphLayoutReadable({
+    nodes: new Map([
+      ["a", { x: 0, y: 0, w: 200, h: 70 }],
+      ["b", { x: 3000, y: 0, w: 200, h: 70 }],
+    ]),
+  }, 800, 500), false);
+  const overviewGraph = {
+    nodes: new Map([
+      ["hub", { x: 0, y: 0, w: 220, h: 92, kind: "ontology" }],
+      ["metric", { x: 84, y: 102, w: 72, h: 45, kind: "metric" }],
+    ]),
+  };
+  a.eq("overview metric pills do not determine graph readability", app.graphLayoutReadable(overviewGraph, 800, 500), true);
+  a.eq("small ontology overview preserves graph mode", app.defaultListLayout("overview", {
+    models: Array.from({ length: 2 }),
+    links: [],
+    unresolved: [],
+    graph: overviewGraph,
+    width: 800,
+    height: 500,
+  }), false);
+  a.eq("a wide hierarchy defaults to list mode", app.defaultListLayout("hierarchy", {
+    classCount: 12,
+    graph: {
+      nodes: new Map(Array.from({ length: 7 }, (_, index) =>
+        [`node-${index}`, { x: index * 224, y: 0, w: 200, h: 80 }]
+      )),
+    },
+    width: 620,
+    height: 560,
+  }), true);
+  const longCompactIri = "https://example.org/ontology/COCA_COLA_000000000000000000000000";
+  a.ok("graph identifiers remain inside their node boxes", app.graphMeta(longCompactIri).length <= 26);
+  a.ok("external status remains inside graph node boxes", app.graphNodeMeta({
+    iri: longCompactIri,
+    unresolved: true,
+  }).length <= 26);
+  const largeItems = Array.from({ length: 150000 }, (_, index) => index);
+  let largeAppendLength = 0;
+  try { largeAppendLength = app.appendItems([], largeItems).length; } catch {}
+  a.eq("large ontology QC avoids argument limits", largeAppendLength, largeItems.length);
 
   const importBefore = JSON.stringify(app.state.project);
   const mixedImport = [

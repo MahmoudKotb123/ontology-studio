@@ -717,6 +717,11 @@ function curie(iri) {
   return match ? `${match[0]}:${String(iri).slice(match[1].length)}` : String(iri);
 }
 
+function displayIdentifier(iri) {
+  const compact = curie(iri);
+  return compact !== iri ? compact : `…/${localName(iri)}`;
+}
+
 function termLabel(term, fallback = true) {
   if (!term) return "";
   if (term.termType === "Literal") return term.value;
@@ -1402,6 +1407,14 @@ function vocabularyEntities(sourceId = state.selectedOntology, query = state.sea
   };
 }
 
+function ontologyDefaultMode(sourceModel) {
+  if (sourceModel?.classes) return "TBox";
+  if (sourceModel?.concepts || sourceModel?.conceptSchemes) return "Vocabulary";
+  if (sourceModel?.individuals) return "ABox";
+  if (sourceModel?.objectProperties || sourceModel?.datatypeProperties || sourceModel?.annotationProperties) return "RBox";
+  return "TBox";
+}
+
 function selectOntology(sourceId) {
   const source = sourceById(sourceId);
   if (!source) {
@@ -1411,7 +1424,7 @@ function selectOntology(sourceId) {
   state.selectedOntology = sourceId;
   state.selected = null;
   const sourceModel = ontologySourceModels().models.find((model) => model.id === sourceId);
-  state.mode = sourceModel?.classes ? "TBox" : sourceModel?.concepts || sourceModel?.conceptSchemes ? "Vocabulary" : "TBox";
+  state.mode = ontologyDefaultMode(sourceModel);
   state.layoutManual = false;
   if (sourceModel && (sourceModel.classes > 64 || (sourceModel.concepts + sourceModel.conceptSchemes) > 24)) state.layout = "list";
   state.sourceFilter = "all";
@@ -1659,6 +1672,7 @@ function selectEntity(iri) {
       : "TBox";
   state.selected = iri;
   state.graphExpanded = false;
+  state.graph = null;
   if (window.matchMedia?.("(max-width:760px)").matches) state.mobileRegion = "details";
   syncNavigationUrl();
   localStorage.setItem("ontology-studio:last-selection", iri);
@@ -1710,7 +1724,7 @@ function relationRowsFor(iri) {
 }
 
 function predicateName(predicate) {
-  return ({
+  const standardName = ({
     [RDF_TYPE]: "type",
     [RDFS_SUBCLASS]: "subClassOf",
     [RDFS_SUBPROP]: "subPropertyOf",
@@ -1725,7 +1739,10 @@ function predicateName(predicate) {
     [OWL + "sameAs"]: "sameAs",
     [OWL + "differentFrom"]: "differentFrom",
     [OWL + "propertyChainAxiom"]: "propertyChainAxiom",
-  })[predicate] || curie(predicate);
+  })[predicate];
+  if (standardName) return standardName;
+  const declaredLabel = state.indexes.entities.get(predicate)?.label;
+  return declaredLabel || curie(predicate);
 }
 
 function semanticRelations(iri) {
@@ -2178,6 +2195,11 @@ function finding(ruleId, severity, message, explanation, repair, iri = "", subje
   return { id: `${ruleId}:${iri}:${subject}`, ruleId, severity, message, explanation, repair, iri, subject, sourceId };
 }
 
+function appendItems(target, items) {
+  for (const item of items) target.push(item);
+  return target;
+}
+
 function runQualityChecks() {
   const start = performance.now();
   const findings = [];
@@ -2197,8 +2219,8 @@ function runQualityChecks() {
       findings.push(finding("syntax-parse", "error", `Cannot parse ${record.name}`, parsed.error, "Repair the Turtle syntax.", "", "", record.id));
       continue;
     }
-    allQuads.push(...parsed.quads);
-    if (record.editable) localQuads.push(...parsed.quads);
+    appendItems(allQuads, parsed.quads);
+    if (record.editable) appendItems(localQuads, parsed.quads);
     const policy = blankNodePolicy(parsed.quads);
     blankCount += policy.blankCount;
     for (const item of policy.unsupported) {
@@ -3022,7 +3044,7 @@ function renderStatus() {
   byId("save-state").setAttribute("data-state", state.dirty ? "pending" : "ok");
   renderCloudStatus();
   byId("selection-state").textContent = state.selected
-    ? curie(state.selected)
+    ? displayIdentifier(state.selected)
     : state.selectedOntology
       ? state.indexes.ontologySources.get(state.selectedOntology)?.label || "Ontology selected"
       : "Ontology overview";
@@ -3124,7 +3146,7 @@ function renderNavigator() {
     const editable = entityEditableInScope(entity);
     return `<button class="entity-row" role="option" data-select="${esc(entity.iri)}" aria-selected="${state.selected === entity.iri}">
       <span class="entity-kind ${editable ? "" : "imported"}" data-kind="${entityKindInSource(entity)}">${kindLetter(entityKindInSource(entity))}</span>
-      <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(curie(entity.iri))}</span></span>
+      <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(displayIdentifier(entity.iri))}</span></span>
       <span class="entity-source">${editable ? "local" : "read-only"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
     </button>`;
   }).join("") + (entities.length > shown.length
@@ -3143,8 +3165,18 @@ function renderCanvas() {
   if (expandAction) expandAction.hidden = true;
   if (!state.selectedOntology) {
     const { models, links, unresolved } = visibleOntologies();
+    const canvas = byId("canvas");
+    const graph = buildOntologyOverviewModel(models, links);
+    const viewport = canvasGraphViewport(canvas);
     if (!state.layoutManual) {
-      state.layout = defaultListLayout("overview", { models, links, unresolved }) ? "list" : "graph";
+      state.layout = defaultListLayout("overview", {
+        models,
+        links,
+        unresolved,
+        graph,
+        width: viewport.width,
+        height: viewport.height,
+      }) ? "list" : "graph";
     }
     document.querySelectorAll("[data-layout]").forEach((button) => {
       button.classList.toggle("active", button.dataset.layout === state.layout);
@@ -3164,9 +3196,18 @@ function renderCanvas() {
     showOntologyOverview();
     return;
   }
-  if (state.mode === "TBox") {
+  if (state.mode === "TBox" && !state.selected) {
     const hierarchy = ontologyHierarchy(state.selectedOntology);
-    if (!state.layoutManual && defaultListLayout("hierarchy", hierarchy)) state.layout = "list";
+    const canvas = byId("canvas");
+    if (!state.layoutManual) {
+      const viewport = canvasGraphViewport(canvas);
+      state.layout = defaultListLayout("hierarchy", {
+        ...hierarchy,
+        graph: buildOntologyHierarchyGraph(hierarchy),
+        width: viewport.width,
+        height: viewport.height,
+      }) ? "list" : "graph";
+    }
     document.querySelectorAll("[data-layout]").forEach((button) => {
       button.classList.toggle("active", button.dataset.layout === state.layout);
       button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
@@ -3220,6 +3261,20 @@ function renderCanvas() {
   const limit = state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit;
   const shown = relations.slice(0, limit);
   const total = relations.length;
+  const canvas = byId("canvas");
+  if (!state.layoutManual) {
+    const viewport = canvasGraphViewport(canvas);
+    state.layout = defaultListLayout("relationships", {
+      total,
+      graph: buildGraphModel(shown),
+      width: viewport.width,
+      height: viewport.height,
+    }) ? "list" : "graph";
+    document.querySelectorAll("[data-layout]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.layout === state.layout);
+      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
+    });
+  }
   byId("canvas-title").innerHTML = renderBreadcrumb(state.selected);
   byId("canvas-summary").textContent = `${shown.length} of ${total} direct asserted relationships shown${total > shown.length ? ` · ${total - shown.length} collapsed` : ""}`;
   if (state.layout === "list") renderRelationList(shown);
@@ -3403,7 +3458,8 @@ function ontologyOverviewNodeMarkup(node) {
 function renderOntologyOverview(models, links, unresolved = []) {
   const canvas = byId("canvas");
   const model = buildOntologyOverviewModel(models, links);
-  model.view = fitGraphView(model, canvas.clientWidth || 760, canvas.clientHeight || 560);
+  const viewport = canvasGraphViewport(canvas);
+  model.view = fitGraphView(model, viewport.width, viewport.height, viewport.fullWidth, viewport.fullHeight);
   state.graph = model;
   canvas.innerHTML = `<svg class="graph ontology-map" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Ontology map. The workspace connects to ontology sources; grouped connection labels summarize the asserted evidence.">
     <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker><pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern></defs>
@@ -3516,7 +3572,8 @@ function renderOntologyHierarchyGraph(hierarchy) {
     return;
   }
   const model = buildOntologyHierarchyGraph(hierarchy);
-  model.view = fitGraphView(model, canvas.clientWidth || 760, canvas.clientHeight || 560);
+  const viewport = canvasGraphViewport(canvas);
+  model.view = fitGraphView(model, viewport.width, viewport.height, viewport.fullWidth, viewport.fullHeight);
   state.graph = model;
   canvas.innerHTML = `<svg class="graph ontology-hierarchy" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Class hierarchy for ${esc(state.indexes.ontologySources.get(state.selectedOntology)?.label || "selected ontology")}">
     <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L10,5 L0,10 Z"></path></marker><pattern id="graph-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2"></circle></pattern></defs>
@@ -3559,23 +3616,32 @@ function renderVocabularyList(vocabulary) {
 }
 
 function renderRelationList(rows) {
-  const groups = new Map();
-  for (const row of rows) {
-    if (!groups.has(row.relation)) groups.set(row.relation, []);
-    groups.get(row.relation).push(row);
+  const endpoint = (row) => row.direction === "in" ? row.subject : row.object;
+  const semanticRows = rows.filter((row) => endpoint(row).termType === "NamedNode");
+  const metadataRows = rows.filter((row) => endpoint(row).termType === "Literal");
+  const semanticGroups = new Map();
+  for (const row of semanticRows) {
+    if (!semanticGroups.has(row.relation)) semanticGroups.set(row.relation, []);
+    semanticGroups.get(row.relation).push(row);
   }
   byId("canvas").innerHTML = `<div class="relation-list">${
-    [...groups].map(([name, items]) => `<section class="relation-group"><h3>${esc(name)}</h3>${items.map((row) => {
-      const other = row.direction === "in" ? row.subject : row.object;
-      const label = other.termType === "NamedNode" ? preferredLabel(other.value) : other.value;
+    semanticGroups.size ? `<section class="relation-section"><div class="relation-section-title"><h2>Relationships</h2><span>${semanticRows.length}</span></div>${[...semanticGroups].map(([name, items]) => `<section class="relation-group"><h3 title="${esc(items[0].predicate.value)}">${esc(name)}</h3>${items.map((row) => {
+      const other = endpoint(row);
+      const label = preferredLabel(other.value);
       return `<div class="relation-row">
-        <span class="relation-predicate">${esc(curie(row.predicate.value))}</span>
-        <span>${other.termType === "NamedNode" && !state.indexes.entities.has(other.value)
+        <span>${!state.indexes.entities.has(other.value)
           ? `<button class="entity-button" data-act="import">${esc(label)}</button><span class="external-dependency">External dependency not loaded</span>`
-          : `<button class="entity-button" data-select="${other.termType === "NamedNode" ? esc(other.value) : ""}" ${other.termType === "NamedNode" ? "" : "disabled"}>${esc(label)}</button>`}</span>
+          : `<button class="entity-button" data-select="${esc(other.value)}">${esc(label)}</button>`}</span>
         <span class="badge">${row.direction === "in" ? "incoming" : "outgoing"}</span>
       </div>`;
-    }).join("")}</section>`).join("")
+    }).join("")}</section>`).join("")}</section>` : ""
+  }${
+    metadataRows.length ? `<section class="relation-section"><div class="relation-section-title"><h2>Source metadata</h2><span>${metadataRows.length}</span></div><div class="relation-metadata">${metadataRows.map((row) => {
+      const value = endpoint(row).value;
+      return `<div class="relation-metadata-row"><span title="${esc(row.predicate.value)}">${esc(row.relation)}</span><code>${esc(value)}</code></div>`;
+    }).join("")}</div></section>` : ""
+  }${
+    !semanticRows.length && !metadataRows.length ? `<div class="empty-state"><h2>No relationships</h2><p>This entity has no direct asserted relationships in the loaded sources.</p></div>` : ""
   }</div>`;
 }
 
@@ -3601,8 +3667,18 @@ function wrapLabel(text, maxChars = 24, maxLines = 3) {
 // A compact identifier for a node; the elision is explicit and the full IRI stays in the tooltip and details.
 function graphMeta(iri) {
   if (!iri) return "class expression";
-  const short = curie(iri);
-  return short !== iri ? short : `…/${localName(iri)}`;
+  return truncate(displayIdentifier(iri), 26);
+}
+
+function graphNodeMeta(node) {
+  const status = node.unresolved
+    ? " · external dependency not loaded"
+    : node.external
+      ? " · external context"
+      : node.externalRelations
+        ? ` · ${node.externalRelations} cross-source`
+        : "";
+  return truncate(`${graphMeta(node.iri)}${status}`, 26);
 }
 
 function layoutStoreKey() {
@@ -3632,6 +3708,75 @@ function forgetGraphLayout(iri) {
   localStorage.setItem(layoutStoreKey(), JSON.stringify(layouts));
 }
 
+function individualCardFacts(types, rows) {
+  const outgoing = rows.filter((row) => row.direction === "out");
+  const facts = {
+    types: types
+      .filter((term) => term.termType === "NamedNode" && term.value !== OWL + "NamedIndividual")
+      .map((term) => termLabel(term)),
+    objectProperties: outgoing
+      .filter((row) => individualCardFactKind(row) === "objectProperties")
+      .map((row) => ({ label: row.relation, value: termLabel(row.object), iri: row.object.value })),
+    datatypeProperties: outgoing
+      .filter((row) => individualCardFactKind(row) === "datatypeProperties")
+      .map((row) => ({ label: row.relation, value: row.object.value, iri: "" })),
+  };
+  facts.sections = [
+    ["OBJECT PROPERTIES", facts.objectProperties],
+    ["DATA PROPERTIES", facts.datatypeProperties],
+  ].filter(([, items]) => items.length);
+  facts.showTypeLine = facts.types.length > 0;
+  return facts;
+}
+
+function individualCardFactKind(row) {
+  const kind = entityKind(state.indexes.entities.get(row.predicate.value));
+  if (kind === "objectProperty" && row.object.termType === "NamedNode") return "objectProperties";
+  if (kind === "datatypeProperty" && row.object.termType === "Literal") return "datatypeProperties";
+  return "";
+}
+
+function entityCardFacts(kind, types, rows) {
+  if (kind === "individual") return individualCardFacts(types, rows);
+  const relationships = rows
+    .filter((row) => (row.direction === "out" ? row.object : row.subject).termType === "NamedNode")
+    .map((row) => {
+      const target = row.direction === "out" ? row.object : row.subject;
+      return { label: row.relation, value: termLabel(target), iri: target.value, direction: row.direction };
+    });
+  const values = rows
+    .filter((row) => (row.direction === "out" ? row.object : row.subject).termType === "Literal")
+    .map((row) => {
+      const target = row.direction === "out" ? row.object : row.subject;
+      return { label: row.relation, value: target.value, iri: "", direction: row.direction };
+    });
+  return {
+    types: [],
+    showTypeLine: true,
+    relationships,
+    values,
+    sections: [
+      ["RELATIONSHIPS", relationships],
+      ["VALUES", values],
+    ].filter(([, items]) => items.length),
+  };
+}
+
+function cardEmbedsRow(kind, row) {
+  if (kind !== "individual") return ["NamedNode", "Literal"].includes((row.direction === "out" ? row.object : row.subject).termType);
+  return row.direction === "out" && Boolean(individualCardFactKind(row));
+}
+
+function graphCardHeight(facts) {
+  const rowPitch = facts.sections.some(([, items]) => items.length > 12) ? 16 : 19;
+  const groupHeight = (items) => items.length ? 20 + Math.min(items.length, 18) * rowPitch : 0;
+  const omitted = facts.sections.some(([, items]) => items.length > 18);
+  return 76
+    + (facts.showTypeLine ? 20 : 0)
+    + facts.sections.reduce((sum, [, items]) => sum + groupHeight(items), 0)
+    + (omitted ? 18 : 0);
+}
+
 function buildGraphModel(rows) {
   const previous = state.graph?.selected === state.selected ? state.graph : null;
   const nodes = new Map();
@@ -3639,11 +3784,24 @@ function buildGraphModel(rows) {
     const lines = wrapLabel(label, 24, iri ? 3 : 4);
     nodes.set(key, { key, iri, label, lines, w: GRAPH_NODE_WIDTH, h: 46 + lines.length * 17, x: 0, y: 0, ...extra });
   };
-  addNode(state.selected, state.selected, preferredLabel(state.selected), { selected: true });
+  const selectedEntity = state.indexes.entities.get(state.selected);
+  const selectedKind = selectedEntity ? entityKindInSource(selectedEntity) : "unknown";
+  const facts = selectedEntity
+    ? entityCardFacts(selectedKind, outgoingValues(state.selected, RDF_TYPE), rows)
+    : null;
+  addNode(state.selected, state.selected, preferredLabel(state.selected), facts ? {
+    selected: true,
+    facts,
+    w: 360,
+    h: graphCardHeight(facts),
+  } : { selected: true });
   const groups = { up: [], down: [], left: [], right: [] };
   const edges = [];
   rows
-    .filter((row) => row.object.termType !== "Literal" || row.relation.includes("expression") || row.relation === "restriction")
+    .filter((row) => !(
+      facts
+      && cardEmbedsRow(selectedKind, row)
+    ) && (row.object.termType !== "Literal" || row.relation.includes("expression") || row.relation === "restriction"))
     .forEach((row, index) => {
       const other = row.direction === "in" ? row.subject : row.object;
       const named = other.termType === "NamedNode";
@@ -3740,36 +3898,114 @@ function graphNodeMarkup(node) {
   const kind = entity ? (node.external ? entityKind(entity) : entityKindInSource(entity)) : node.iri ? "unknown" : "expression";
   const title = node.iri ? `${node.label}\n${node.iri}` : node.label;
   const editable = entityEditableInScope(entity);
-  return `<g class="graph-node ${node.selected ? "selected" : ""} ${node.searchMatch ? "search-match" : ""} ${node.external ? "external-context" : ""} ${node.unresolved ? "unresolved-context" : editable ? "" : "imported"}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.unresolved ? "" : node.iri || "")}" ${node.unresolved ? `data-unresolved="${esc(node.iri)}"` : ""} data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${node.unresolved ? ", external dependency not loaded" : node.external ? ", related external ontology" : editable ? "" : ", imported"}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
+  const kindLabel = ({
+    class: "CLASS",
+    objectProperty: "OBJECT PROPERTY",
+    datatypeProperty: "DATATYPE PROPERTY",
+    annotationProperty: "ANNOTATION PROPERTY",
+    individual: "INDIVIDUAL",
+  })[kind] || "ENTITY";
+  const record = node.facts ? `<g class="graph-record">
+      <text class="graph-card-eyebrow" x="14" y="18">${kindLabel} · ${editable ? "EDITABLE LOCAL" : "READ-ONLY IMPORT"}</text>
+      <text class="graph-node-label" x="14" y="40">${esc(truncate(node.label, 45))}</text>
+      ${node.facts.showTypeLine ? `<text class="graph-card-type" x="14" y="60"><tspan class="graph-card-type-prefix">TYPE</tspan><tspan dx="9">${esc(truncate(node.facts.types.length ? node.facts.types.join(", ") : kindLabel.toLowerCase(), 46))}</tspan></text>` : ""}
+      ${graphCardSectionsMarkup(node)}
+      <text class="graph-node-meta" x="14" y="${node.h - 12}">${esc(graphMeta(node.iri))}</text>
+    </g>` : `<text class="graph-node-label" x="14" y="24">${node.lines.map((line, index) => `<tspan x="14" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
+      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphNodeMeta(node))}</text>`;
+  return `<g class="graph-node ${node.facts ? "record-card" : ""} ${node.selected ? "selected" : ""} ${node.searchMatch ? "search-match" : ""} ${node.external ? "external-context" : ""} ${node.unresolved ? "unresolved-context" : editable ? "" : "imported"}" data-kind="${kind}" data-node="${esc(node.key)}" data-select="${esc(node.unresolved ? "" : node.iri || "")}" ${node.unresolved ? `data-unresolved="${esc(node.iri)}"` : ""} data-help="relation-node" tabindex="0" role="button" aria-label="${esc(`${node.label}, ${kind}${node.unresolved ? ", external dependency not loaded" : node.external ? ", related external ontology" : editable ? "" : ", imported"}`)}" transform="translate(${node.x - node.w / 2},${node.y - node.h / 2})">
       <title>${esc(title)}</title>
       <rect width="${node.w}" height="${node.h}" rx="10"></rect>
-      <text class="graph-node-label" x="14" y="24">${node.lines.map((line, index) => `<tspan x="14" dy="${index ? 17 : 0}">${esc(line)}</tspan>`).join("")}</text>
-      <text class="graph-node-meta" x="14" y="${node.h - 14}">${esc(graphMeta(node.iri))}${node.unresolved ? " · external dependency not loaded" : node.external ? " · external context" : node.externalRelations ? ` · ${node.externalRelations} cross-source` : ""}</text>
+      ${record}
     </g>`;
 }
 
-function fitGraphView(model, width, height) {
+function graphCardSectionsMarkup(node) {
+  const sections = node.facts.sections;
+  const rowPitch = sections.some(([, items]) => items.length > 12) ? 16 : 19;
+  let y = node.facts.showTypeLine ? 80 : 62;
+  return sections.map(([heading, items]) => {
+    const section = `<text class="graph-card-section" x="14" y="${y}">${heading}</text>${items.slice(0, 18).map((item, index) => {
+      const rowY = y + 18 + index * rowPitch;
+      const unresolved = Boolean(item.iri && !state.indexes.entities.has(item.iri));
+      const selectable = item.iri
+        ? unresolved
+          ? ` data-card-import="true" data-select="" data-act="import" tabindex="0" role="button" aria-label="${esc(`${item.label} ${item.value}, external dependency not loaded. Import it.`)}"`
+          : ` data-card-select="${esc(item.iri)}" data-select="${esc(item.iri)}" tabindex="0" role="button" aria-label="${esc(`${item.label} ${item.value}`)}"`
+        : "";
+      return `<g class="graph-card-fact${unresolved ? " unresolved" : ""}"${selectable}>
+        <rect class="graph-card-fact-hit" x="8" y="${rowY - 14}" width="344" height="18" rx="4"></rect>
+        <text class="graph-card-row" x="14" y="${rowY}"><tspan class="graph-card-relation">${esc(truncate(item.label, 22))}</tspan><tspan dx="7">${item.direction === "in" ? "←" : "→"} ${esc(truncate(item.value, unresolved ? 16 : 25))}${unresolved ? " · not loaded" : ""}</tspan></text>
+      </g>`;
+    }).join("")}`;
+    y += 20 + Math.min(items.length, 18) * rowPitch;
+    return section;
+  }).join("") + (sections.some(([, items]) => items.length > 18)
+    ? `<text class="graph-card-more" x="14" y="${node.h - 30}">Additional facts available in List view</text>`
+    : "");
+}
+
+function fitGraphView(model, width, height, renderWidth = width, renderHeight = height) {
   const nodes = [...model.nodes.values()];
-  const minX = Math.min(...nodes.map((node) => node.x - node.w / 2)) - 48;
-  const maxX = Math.max(...nodes.map((node) => node.x + node.w / 2)) + 48;
-  const minY = Math.min(...nodes.map((node) => node.y - node.h / 2)) - 48;
-  const maxY = Math.max(...nodes.map((node) => node.y + node.h / 2)) + 48;
-  const scale = Math.min(Math.max((maxX - minX) / width, (maxY - minY) / height, 1), 1.25);
-  const w = width * scale;
-  const h = height * scale;
-  return { x: (minX + maxX) / 2 - w / 2, y: (minY + maxY) / 2 - h / 2, w, h };
+  if (!nodes.length) return { x: -width / 2, y: -renderHeight / 2, w: renderWidth, h: renderHeight };
+  const padding = nodes.some((node) => node.facts) ? 24 : 48;
+  const minX = Math.min(...nodes.map((node) => node.x - node.w / 2)) - padding;
+  const maxX = Math.max(...nodes.map((node) => node.x + node.w / 2)) + padding;
+  const minY = Math.min(...nodes.map((node) => node.y - node.h / 2)) - padding;
+  const maxY = Math.max(...nodes.map((node) => node.y + node.h / 2)) + padding;
+  const scale = Math.max((maxX - minX) / Math.max(width, 1), (maxY - minY) / Math.max(height, 1), 1);
+  const w = renderWidth * scale;
+  const h = renderHeight * scale;
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  return {
+    x: centerX - (width / renderWidth) * w / 2,
+    y: centerY - h / 2,
+    w,
+    h,
+  };
+}
+
+function canvasGraphViewport(canvas) {
+  const fullWidth = canvas.clientWidth || 680;
+  const fullHeight = canvas.clientHeight || 520;
+  let width = fullWidth;
+  const height = fullHeight;
+  const details = byId("details");
+  if (window.matchMedia?.("(max-width:1100px)").matches
+    && details
+    && !details.classList.contains("closed")
+    && getComputedStyle(details).display !== "none") {
+    width = Math.max(280, width - details.getBoundingClientRect().width - 16);
+  }
+  return { width, height, fullWidth, fullHeight };
+}
+
+function graphLayoutReadable(model, width, height) {
+  const nodes = [...model.nodes.values()].filter((node) => node.kind !== "metric");
+  if (!nodes.length) return true;
+  const view = fitGraphView(model, width, height);
+  const minimumNodeWidth = Math.min(...nodes.map((node) => node.w));
+  return minimumNodeWidth * width / view.w >= 150;
 }
 
 function defaultListLayout(context, data = {}) {
   const viewportWidth = typeof innerWidth === "number" ? innerWidth : 1024;
   const narrow = viewportWidth <= 760;
+  const unreadableGraph = Boolean(data.graph && !graphLayoutReadable(
+    data.graph,
+    data.width || viewportWidth,
+    data.height || 560
+  ));
   if (context === "overview") {
     return narrow
       || (data.models?.length || 0) > 8
       || (data.links?.length || 0) > 18
-      || (data.unresolved?.length || 0) > 6;
+      || (data.unresolved?.length || 0) > 6
+      || unreadableGraph;
   }
-  if (context === "hierarchy") return narrow || (data.classCount || 0) > 64;
+  if (context === "hierarchy") return narrow || (data.classCount || 0) > 64 || unreadableGraph;
+  if (context === "relationships") return narrow || unreadableGraph;
   if (context === "vocabulary") return narrow || (data.total || 0) > 24;
   return narrow;
 }
@@ -3778,13 +4014,12 @@ function focusGraphSelection() {
   const node = state.graph?.nodes.get(state.selected);
   if (!node || !state.graph.view) return false;
   const canvas = byId("canvas");
-  const width = canvas.clientWidth || 680;
-  const height = canvas.clientHeight || 520;
+  const viewport = canvasGraphViewport(canvas);
   state.graph.view = {
-    x: node.x - width / 2,
-    y: node.y - height / 2,
-    w: width,
-    h: height,
+    x: node.x - viewport.width / 2,
+    y: node.y - viewport.fullHeight / 2,
+    w: viewport.fullWidth,
+    h: viewport.fullHeight,
   };
   applyGraphView();
   return true;
@@ -3831,10 +4066,9 @@ function moveGraphNode(key, x, y) {
 
 function renderGraph(rows) {
   const canvas = byId("canvas");
-  const width = canvas.clientWidth || 680;
-  const height = canvas.clientHeight || 520;
+  const viewport = canvasGraphViewport(canvas);
   const model = buildGraphModel(rows);
-  model.view = model.view || fitGraphView(model, width, height);
+  model.view = model.view || fitGraphView(model, viewport.width, viewport.height, viewport.fullWidth, viewport.fullHeight);
   state.graph = model;
   canvas.innerHTML = `<svg class="graph" viewBox="${model.view.x} ${model.view.y} ${model.view.w} ${model.view.h}" role="group" tabindex="0" aria-label="Asserted relationships around ${esc(preferredLabel(state.selected))}. Drag or use arrow keys to pan, scroll or press plus and minus to zoom, drag a node or move it with arrow keys to rearrange.">
     <defs>
@@ -3851,6 +4085,8 @@ function renderGraph(rows) {
 function revealSelection() {
   if (!state.selected) return;
   byId("details")?.classList.remove("closed");
+  state.graph = null;
+  if (state.layout === "graph") renderCanvas();
   let row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
   if (!row && (state.search || state.sourceFilter !== "all")) {
     state.search = "";
@@ -3909,6 +4145,12 @@ function panelWidth(which) {
   return element.getBoundingClientRect().width;
 }
 
+function refitCanvasAfterPanelResize() {
+  if (state.layoutManual) return;
+  state.graph = null;
+  renderCanvas();
+}
+
 function bindPanelResizing() {
   document.querySelectorAll("[data-resize]").forEach((handle) => {
     const which = handle.dataset.resize;
@@ -3925,7 +4167,7 @@ function bindPanelResizing() {
         handle.classList.remove("active");
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        if (state.layout === "graph" && state.selected) renderCanvas();
+        refitCanvasAfterPanelResize();
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -3935,12 +4177,14 @@ function bindPanelResizing() {
       if (!delta) return;
       event.preventDefault();
       setPanelWidth(which, panelWidth(which) + (which === "nav" ? delta : -delta) * (event.shiftKey ? 4 : 1));
+      refitCanvasAfterPanelResize();
     });
     handle.addEventListener("dblclick", () => {
       document.documentElement.style.removeProperty(which === "nav" ? "--nav-w" : "--details-w");
       const widths = (() => { try { return JSON.parse(localStorage.getItem("ontology-studio:panel-widths") || "{}"); } catch { return {}; } })();
       delete widths[which];
       localStorage.setItem("ontology-studio:panel-widths", JSON.stringify(widths));
+      refitCanvasAfterPanelResize();
     });
   });
 }
@@ -3958,6 +4202,9 @@ function bindGraphInteractions() {
     if (!svg || event.button !== 0 || !state.graph) return;
     hideHelp();
     const nodeEl = event.target.closest(".graph-node");
+    const factElement = event.target.closest("[data-card-select],[data-card-import]");
+    const factTarget = factElement?.dataset.cardSelect || "";
+    const factNeedsImport = Boolean(factElement?.dataset.cardImport);
     const start = toWorld(svg, event.clientX, event.clientY);
     const node = nodeEl && state.graph.kind !== "hierarchy"
       ? state.graph.nodes.get(nodeEl.dataset.node)
@@ -3983,7 +4230,9 @@ function bindGraphInteractions() {
       window.removeEventListener("pointerup", onUp);
       svg.classList.remove("dragging-node", "panning");
       if (!moved) {
-        if (nodeEl?.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
+        if (factNeedsImport) openImport();
+        else if (factTarget) selectEntity(factTarget);
+        else if (nodeEl?.dataset.ontology) selectOntology(nodeEl.dataset.ontology);
         else if (nodeEl?.dataset.unresolved) openImport();
         else if (nodeEl?.dataset.select) selectEntity(nodeEl.dataset.select);
         return;
@@ -4004,6 +4253,13 @@ function bindGraphInteractions() {
     zoomGraph(Math.exp(event.deltaY * 0.0015), point.x, point.y);
   }, { passive: false });
   canvas.addEventListener("keydown", (event) => {
+    const fact = event.target.closest("[data-card-select],[data-card-import]");
+    if (fact && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      if (fact.dataset.cardImport) openImport();
+      else selectEntity(fact.dataset.cardSelect);
+      return;
+    }
     const listRows = [...canvas.querySelectorAll(".vocabulary-row,.hierarchy-row")];
     const listIndex = listRows.indexOf(document.activeElement);
     if (listIndex >= 0 && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
@@ -4069,6 +4325,8 @@ function renderDetails() {
   const ranges = outgoingValues(entity.iri, RDFS_RANGE);
   const findings = (state.qc?.findings || []).filter((item) => item.iri === entity.iri);
   const editable = entityEditableInScope(entity);
+  const identifier = curie(entity.iri);
+  const identifierLabel = identifier === entity.iri ? "Compact ID" : "CURIE";
   details.innerHTML = `
     <div class="details-header">
       <button class="icon-button details-close" data-act="close-details" aria-label="Close details">×</button>
@@ -4077,7 +4335,7 @@ function renderDetails() {
       <span class="iri">${esc(entity.iri)}</span>
       <div class="chip-row" style="margin-top:9px">
         <span class="chip">${esc(kind)}</span>
-        <span class="chip">${esc(curie(entity.iri))}</span>
+        <span class="chip">${esc(displayIdentifier(entity.iri))}</span>
       </div>
     </div>
     <section class="detail-section">
@@ -4085,7 +4343,7 @@ function renderDetails() {
       <dl class="detail-grid">
         <dt>Label</dt><dd>${esc(entity.label)} <button class="help-button" data-act="copy" data-copy="${esc(entity.label)}" title="Copy label" aria-label="Copy label">⧉</button></dd>
         <dt>IRI</dt><dd>${esc(entity.iri)} <button class="help-button" data-act="copy" data-copy="${esc(entity.iri)}" title="Copy IRI" aria-label="Copy IRI">⧉</button></dd>
-        <dt>CURIE</dt><dd>${esc(curie(entity.iri))}</dd>
+        <dt>${identifierLabel}</dt><dd>${esc(displayIdentifier(entity.iri))}</dd>
         <dt>Sources</dt><dd>${esc(sourceNames.join(", "))}</dd>
       </dl>
     </section>
@@ -4106,13 +4364,43 @@ function renderDetails() {
       ${findings.length ? findings.map((item) => renderFinding(item)).join("") : `<p class="muted">${state.qc ? "No findings on this entity. No reasoner was run." : "Run checks to inspect this entity."}</p>`}
       <button class="small" data-act="run-checks">Run checks</button>
     </section>
-    <section class="detail-section">
-      <h3>Raw asserted Turtle</h3>
+    <details class="detail-section disclosure-section">
+      <summary>Raw asserted Turtle</summary>
       <pre class="raw-turtle">${esc(renderEntityTurtlePreview(entity.iri))}</pre>
-    </section>`;
+    </details>`;
 }
 
 function renderRelationDetail(kind, parents, children, equivalents, domains, ranges, entity) {
+  if (kind === "individual") {
+    const types = outgoingValues(entity.iri, RDF_TYPE)
+      .filter((term) => term.termType === "NamedNode" && term.value !== OWL + "NamedIndividual");
+    const rows = semanticRelations(entity.iri);
+    const endpoint = (row) => row.direction === "in" ? row.subject : row.object;
+    const relationships = rows.filter((row) => endpoint(row).termType === "NamedNode");
+    const metadata = rows.filter((row) => endpoint(row).termType === "Literal");
+    const chips = (terms) => `<div class="chip-row">${terms.map((term) =>
+      state.indexes.entities.has(term.value)
+        ? `<button class="chip" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`
+        : `<button class="chip unresolved-chip" data-act="import">${esc(termLabel(term))}<span class="external-dependency">External dependency not loaded</span></button>`
+    ).join("")}</div>`;
+    return `${types.length ? `<section class="detail-section"><h3>Classification</h3>${chips(types)}</section>` : ""}
+      <section class="detail-section">
+        <h3>Relationships</h3>
+        ${relationships.length ? `<dl class="detail-facts">${relationships.map((row) => {
+          const other = endpoint(row);
+          const target = state.indexes.entities.has(other.value)
+            ? `<button class="entity-button" data-select="${esc(other.value)}">${esc(termLabel(other))}</button>`
+            : `<button class="entity-button" data-act="import">${esc(termLabel(other))}</button><span class="external-dependency">External dependency not loaded</span>`;
+          return `<dt title="${esc(row.predicate.value)}">${esc(row.relation)}</dt><dd>${target}<span class="badge">${row.direction === "in" ? "incoming" : "outgoing"}</span></dd>`;
+        }).join("")}</dl>` : `<p class="muted">No direct asserted object relationship.</p>`}
+      </section>
+      <section class="detail-section">
+        <h3>Source metadata</h3>
+        ${metadata.length ? `<dl class="detail-facts">${metadata.map((row) =>
+          `<dt title="${esc(row.predicate.value)}">${esc(row.relation)}</dt><dd><code>${esc(endpoint(row).value)}</code></dd>`
+        ).join("")}</dl>` : `<p class="muted">No source metadata asserted.</p>`}
+      </section>`;
+  }
   const termChips = (terms, empty) => terms.length
     ? `<div class="chip-row">${terms.filter((term) => term.termType !== "BlankNode").map((term) =>
       term.termType === "NamedNode" && !state.indexes.entities.has(term.value)
@@ -4204,8 +4492,8 @@ function render() {
   renderMobileRegion();
   renderStatus();
   renderNavigator();
-  renderCanvas();
   renderDetails();
+  renderCanvas();
 }
 
 /* ── Dialog views ─────────────────────────────────────────────────────────── */
@@ -4627,7 +4915,13 @@ async function performAction(action, target) {
       case "dismiss-banner": setBanner(""); break;
       case "close-details":
         if (window.matchMedia?.("(max-width:760px)").matches) setMobileRegion("canvas");
-        else byId("details").classList.add("closed");
+        else {
+          byId("details").classList.add("closed");
+          if (!state.layoutManual) {
+            state.graph = null;
+            renderCanvas();
+          }
+        }
         break;
       case "edit-label":
         openModal("Rename label", `<div class="form-grid"><label>Label</label><input name="label" value="${esc(preferredLabel(state.selected))}"></div>`,
@@ -4676,7 +4970,8 @@ async function performAction(action, target) {
       case "focus-search": byId("search").focus(); break;
       case "fit":
         if (state.graph && state.layout === "graph") {
-          state.graph.view = fitGraphView(state.graph, byId("canvas").clientWidth || 680, byId("canvas").clientHeight || 520);
+          const viewport = canvasGraphViewport(byId("canvas"));
+          state.graph.view = fitGraphView(state.graph, viewport.width, viewport.height, viewport.fullWidth, viewport.fullHeight);
           applyGraphView();
         }
         break;

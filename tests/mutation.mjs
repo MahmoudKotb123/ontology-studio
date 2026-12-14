@@ -35,10 +35,16 @@ try {
       assertion: /small ontology overviews preserve graph readability choice/,
     },
     {
-      name: "graph fit ignores readable scale ceiling",
-      oldText: "const scale = Math.min(Math.max((maxX - minX) / width, (maxY - minY) / height, 1), 1.25);",
-      newText: "const scale = Math.max((maxX - minX) / width, (maxY - minY) / height, 1);",
-      assertion: /graph fitting preserves a measured readable scale ceiling/,
+      name: "graph fit clips wide content",
+      oldText: "const scale = Math.max((maxX - minX) / Math.max(width, 1), (maxY - minY) / Math.max(height, 1), 1);",
+      newText: "const scale = Math.min(Math.max((maxX - minX) / width, (maxY - minY) / height, 1), 1.25);",
+      assertion: /graph fitting contains the rightmost node/,
+    },
+    {
+      name: "large ontology QC uses argument spread",
+      oldText: `for (const item of items) target.push(item);\r\n  return target;`,
+      newText: `return target.push(...items), target;`,
+      assertion: /large ontology QC avoids argument limits/,
     },
     {
       name: "mixed imports auto-commit",
