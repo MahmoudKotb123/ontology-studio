@@ -122,8 +122,7 @@ const ACTION_HELP = {
   "copy-workspace-link": ["Copy workspace view link", "Copies source, entity, view, layout, search and mobile-region state into the current URL. The local or cloud workspace must also be available to the receiving browser.", "Open the copied link in a browser with the same IndexedDB workspace."],
   "ontology-link-evidence": ["Connection evidence", "Shows the grouped asserted statements behind a source-to-source ontology connection.", "Inspect how a CCH module references a shared core class."],
   "mobile-browse": ["Browse", "Shows the searchable source and entity navigator on narrow screens.", "Choose a concept source before opening the vocabulary canvas."],
-  "mobile-canvas": ["Canvas", "Shows the current graph or list without the navigator or details taking workspace space.", "Inspect a broad hierarchy in list mode at 375 px."],
-  "mobile-details": ["Details", "Shows identity, annotations and direct relationships for the current selection.", "Read the broader and in-scheme assertions for a selected concept."],
+  "mobile-canvas": ["Entity", "Shows the selected entity workbench without the navigator taking workspace space.", "Inspect a class or named individual at 375 px."],
   "import-show-review": ["Return to import review", "Shows the retained per-file parse inventory again.", "Review the unsupported file without selecting it again."],
   "import-edit-selection": ["Edit import inputs", "Returns to retained pasted text and URL inputs while keeping the previous inventory available.", "Replace only the malformed file."],
   "import-remove-failing": ["Remove failing and retry", "Explicitly removes files that failed review, then imports the remaining parsed sources atomically.", "Remove one unsupported ABox file and retry the supported Turtle file."],
@@ -182,13 +181,15 @@ let state = {
   indexes: emptyIndexes(),
   selected: null,
   mode: "TBox",
-  layout: "graph",
+  layout: "list",
   layoutManual: false,
   sourceFilter: "all",
   selectedOntology: null,
   search: "",
   searchDefinitions: false,
   listLimit: 300,
+  treeExpanded: new Set(),
+  workbenchTab: "overview",
   graphExpanded: false,
   graph: null,
   mobileRegion: "browse",
@@ -1021,6 +1022,7 @@ function rebuildIndexes() {
       entity.label = (preferred || entity.labels[0]).value;
     }
     entity.types = [...entity.types];
+    buildEntitySearchIndex(entity);
     indexes.localNames.set(localName(iri), entity);
     indexes.sources.set(iri, [...entity.sources]);
     if (TYPE_KIND.has(entity.types[0]) || entity.types.some((type) => ENTITY_TYPES.TBox.concat(ENTITY_TYPES.ABox, ENTITY_TYPES.RBox, ENTITY_TYPES.Vocabulary).includes(type))) {
@@ -1214,23 +1216,16 @@ function workerTask(type, payload) {
 
 function visibleEntities() {
   const modeTypes = ENTITY_TYPES[state.mode] || [];
-  const query = state.search.trim().toLowerCase();
   return [...state.indexes.entities.values()]
     .filter((entity) => entityTypesInSource(entity).some((type) => modeTypes.includes(type)))
     .filter((entity) => !state.selectedOntology || entity.sources.has(state.selectedOntology))
     .filter((entity) => state.sourceFilter === "all"
       || state.sourceFilter === "local" && !entity.imported
       || state.sourceFilter === "import" && entity.imported)
-    .filter((entity) => !query
-      || entity.label.toLowerCase().includes(query)
-      || entity.labels.some((label) => String(label.value).toLowerCase().includes(query))
-      || (entity.notations || []).some((notation) => String(notation.value).toLowerCase().includes(query))
-      || curie(entity.iri).toLowerCase().includes(query)
-      || entity.iri.toLowerCase().includes(query)
-      || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
-        .concat(outgoingValues(entity.iri, IAO_DEF))
-        .some((term) => termLabel(term).toLowerCase().includes(query)))
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .map((entity) => ({ entity, score: entitySearchScore(entity) }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.entity.label.localeCompare(b.entity.label))
+    .map((item) => item.entity);
 }
 
 const ONTOLOGY_REFERENCE_PREDICATES = new Set([
@@ -1242,16 +1237,136 @@ const ONTOLOGY_REFERENCE_PREDICATES = new Set([
 const BUILT_IN_VOCABULARIES = [RDF, RDFS, OWL, XSD, SKOS, IAO_DEF];
 
 function entityMatchesSearch(entity, query = state.search) {
-  const needle = String(query || "").trim().toLowerCase();
-  if (!needle) return true;
-  return entity.label.toLowerCase().includes(needle)
-    || entity.labels.some((label) => String(label.value).toLowerCase().includes(needle))
-    || (entity.notations || []).some((notation) => String(notation.value).toLowerCase().includes(needle))
-    || curie(entity.iri).toLowerCase().includes(needle)
-    || entity.iri.toLowerCase().includes(needle)
-    || state.searchDefinitions && outgoingValues(entity.iri, SKOS_DEF)
-      .concat(outgoingValues(entity.iri, IAO_DEF))
-      .some((term) => termLabel(term).toLowerCase().includes(needle));
+  return entitySearchScore(entity, query) > 0;
+}
+
+function normalizeSearchText(value) {
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function buildEntitySearchIndex(entity) {
+  const definitions = entity.quads
+    .filter(({ quad }) => [SKOS_DEF, IAO_DEF].includes(quad.predicate.value)
+      && quad.object.termType === "Literal")
+    .map(({ quad }) => quad.object.value);
+  const labels = [...new Set([
+    entity.label,
+    ...(entity.labels || []).map((label) => label.value),
+    ...(entity.notations || []).map((notation) => notation.value),
+  ])];
+  const identifiers = [...new Set([curie(entity.iri), localName(entity.iri)])];
+  const primary = [...new Set(labels.map(normalizeSearchText).filter(Boolean))];
+  const alternate = [...new Set(identifiers.map(normalizeSearchText).filter(Boolean))];
+  const definition = [...new Set(definitions.map(normalizeSearchText).filter(Boolean))];
+  entity.searchIndex = {
+    primary,
+    alternate,
+    fullIri: entity.iri.toLowerCase(),
+    definition,
+    primaryWords: [...new Set(primary.flatMap((value) => value.split(" ")))],
+    acronyms: primary.map((value) => value.split(" ").map((word) => word[0] || "").join("")),
+  };
+  return entity.searchIndex;
+}
+
+function boundedDamerauDistance(left, right, limit) {
+  if (left === right) return 0;
+  if (Math.abs(left.length - right.length) > limit) return limit + 1;
+  const previousPrevious = [];
+  const previous = [0];
+  for (let column = 1; column <= right.length; column += 1) previous.push(column);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    let rowMinimum = row;
+    for (let column = 1; column <= right.length; column += 1) {
+      let value = Math.min(
+        current[column - 1] + 1,
+        previous[column] + 1,
+        previous[column - 1] + (left[row - 1] === right[column - 1] ? 0 : 1)
+      );
+      if (row > 1 && column > 1
+        && left[row - 1] === right[column - 2]
+        && left[row - 2] === right[column - 1]) {
+        value = Math.min(value, previousPrevious[column - 2] + 1);
+      }
+      current.push(value);
+      rowMinimum = Math.min(rowMinimum, value);
+    }
+    if (rowMinimum > limit && left.length >= right.length) return limit + 1;
+    previousPrevious.splice(0, previousPrevious.length, ...previous);
+    previous.splice(0, previous.length, ...current);
+  }
+  return previous[right.length];
+}
+
+function textSearchScore(text, needle) {
+  if (!needle) return 1;
+  if (!text) return 0;
+  if (text === needle) return 5000;
+  if (text.startsWith(needle)) return 4000;
+  const compactNeedle = needle.replaceAll(" ", "");
+  const compactText = text.replaceAll(" ", "");
+  if (compactText.startsWith(compactNeedle)) return 3900;
+  if (text.includes(needle)) return 3500 - Math.min(100, text.indexOf(needle));
+  const needleWords = needle.split(" ").filter(Boolean);
+  const textWords = text.split(" ").filter(Boolean);
+  let score = 0;
+  let matchedWords = 0;
+  for (const queryWord of needleWords) {
+    let best = 0;
+    for (const candidateWord of textWords) {
+      if (candidateWord === queryWord) best = Math.max(best, 180);
+      else if (candidateWord.startsWith(queryWord)) best = Math.max(best, 160);
+      else if (queryWord.length >= 3 && candidateWord.startsWith(queryWord.slice(0, Math.max(3, queryWord.length - 1)))) {
+        best = Math.max(best, 120);
+      } else if (queryWord.length >= 3) {
+        const limit = queryWord.length >= 9 ? 2 : 1;
+        const distance = boundedDamerauDistance(queryWord, candidateWord, limit);
+        if (distance <= limit) best = Math.max(best, 100 - distance * 20);
+      }
+    }
+    if (!best) return 0;
+    score += best;
+    matchedWords += 1;
+  }
+  return matchedWords === needleWords.length ? 400 + score : 0;
+}
+
+function entitySearchScore(entity, query = state.search) {
+  const needle = normalizeSearchText(query);
+  if (!needle) return 1;
+  const cacheKey = `${needle}|${state.searchDefinitions ? 1 : 0}`;
+  if (entity.searchScoreCache?.key === cacheKey) return entity.searchScoreCache.value;
+  const index = entity.searchIndex || buildEntitySearchIndex(entity);
+  let best = 0;
+  for (const text of index.primary) {
+    const score = textSearchScore(text, needle);
+    if (score > 0) best = Math.max(best, score + 80);
+  }
+  for (const text of index.alternate) best = Math.max(best, textSearchScore(text, needle));
+  const rawQuery = String(query || "").trim().toLowerCase();
+  if ((rawQuery.includes(":") || rawQuery.includes("/")) && index.fullIri.includes(rawQuery)) {
+    best = Math.max(best, 850);
+  }
+  const compactNeedle = needle.replaceAll(" ", "");
+  for (const acronym of index.acronyms) {
+    if (acronym === compactNeedle) best = Math.max(best, 2500);
+    else if (acronym.startsWith(compactNeedle)) best = Math.max(best, 2200);
+  }
+  if (state.searchDefinitions) {
+    for (const text of index.definition) {
+      const score = textSearchScore(text, needle);
+      if (score > 0) best = Math.max(best, score - 100);
+    }
+  }
+  entity.searchScoreCache = { key: cacheKey, value: best };
+  return best;
 }
 
 function ontologySourceModels() {
@@ -1359,18 +1474,28 @@ function ontologySourceModels() {
 }
 
 function visibleOntologies(query = state.search) {
-  const needle = String(query || "").trim().toLowerCase();
+  const needle = normalizeSearchText(query);
   const { models, links, unresolved } = ontologySourceModels();
   const visible = models.map((model) => {
     const matchedEntities = needle
-      ? model.entities.filter((entity) => entityMatchesSearch(entity, needle))
+      ? model.entities
+        .map((entity) => ({ entity, score: entitySearchScore(entity, query) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score || a.entity.label.localeCompare(b.entity.label))
+        .map((item) => item.entity)
       : [];
     const ownMatch = !needle
-      || model.label.toLowerCase().includes(needle)
-      || model.name.toLowerCase().includes(needle)
-      || model.iri.toLowerCase().includes(needle)
-      || model.versionIri.toLowerCase().includes(needle);
-    return { ...model, matchedEntities, matchesSearch: ownMatch || matchedEntities.length > 0 };
+      || Math.max(
+        textSearchScore(normalizeSearchText(model.label), needle),
+        textSearchScore(normalizeSearchText(model.name), needle),
+        textSearchScore(normalizeSearchText(model.iri), needle),
+        textSearchScore(normalizeSearchText(model.versionIri), needle)
+      ) > 0;
+    return {
+      ...model,
+      matchedEntities,
+      matchesSearch: ownMatch || matchedEntities.length > 0,
+    };
   }).filter((model) => model.matchesSearch)
     .sort((a, b) => b.classes - a.classes || a.label.localeCompare(b.label));
   const ids = new Set(visible.map((model) => model.id));
@@ -1423,6 +1548,8 @@ function selectOntology(sourceId) {
   }
   state.selectedOntology = sourceId;
   state.selected = null;
+  state.workbenchTab = "overview";
+  state.treeExpanded.clear();
   const sourceModel = ontologySourceModels().models.find((model) => model.id === sourceId);
   state.mode = ontologyDefaultMode(sourceModel);
   state.layoutManual = false;
@@ -1441,6 +1568,8 @@ function selectOntology(sourceId) {
 function showOntologyOverview() {
   state.selectedOntology = null;
   state.selected = null;
+  state.workbenchTab = "overview";
+  state.treeExpanded.clear();
   state.search = "";
   state.graph = null;
   state.listLimit = 300;
@@ -1517,15 +1646,16 @@ function applyNavigationUrl(historyState = null) {
       : kind === "individual" ? "ABox"
         : ["objectProperty", "datatypeProperty", "annotationProperty"].includes(kind) ? "RBox" : "TBox";
   }
-  const requestedLayout = params.get("layout");
-  if (["graph", "list"].includes(requestedLayout)) {
-    state.layout = requestedLayout;
-    state.layoutManual = true;
-  } else state.layoutManual = false;
+  state.layout = "list";
+  state.layoutManual = true;
   state.search = params.get("q") || "";
-  state.mobileRegion = ["browse", "canvas", "details"].includes(params.get("region"))
-    ? params.get("region")
-    : state.selected ? "details" : "browse";
+  expandSelectionPath();
+  const requestedRegion = params.get("region");
+  state.mobileRegion = requestedRegion === "details"
+    ? "canvas"
+    : ["browse", "canvas"].includes(requestedRegion)
+      ? requestedRegion
+      : state.selected ? "canvas" : "browse";
   if (byId("search")) byId("search").value = state.search;
   render();
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => {
@@ -1535,7 +1665,8 @@ function applyNavigationUrl(historyState = null) {
 }
 
 function setMobileRegion(region) {
-  if (!["browse", "canvas", "details"].includes(region)) return;
+  if (region === "details") region = "canvas";
+  if (!["browse", "canvas"].includes(region)) return;
   state.mobileRegion = region;
   renderMobileRegion();
   syncNavigationUrl(true);
@@ -1644,6 +1775,31 @@ function ontologyHierarchy(sourceId = state.selectedOntology, query = state.sear
   };
 }
 
+function expandSelectionPath() {
+  const entity = state.indexes.entities.get(state.selected);
+  if (!entity) return;
+  const kind = entityKindInSource(entity);
+  if (kind === "individual") {
+    for (const type of entityTypesInSource(entity).filter((value) => value !== OWL + "NamedIndividual")) {
+      state.treeExpanded.add(treeKey(type));
+    }
+    return;
+  }
+  if (kind !== "class") return;
+  const queue = [entity.iri];
+  const seen = new Set();
+  while (queue.length) {
+    const child = queue.shift();
+    if (seen.has(child)) continue;
+    seen.add(child);
+    for (const parent of outgoingValues(child, RDFS_SUBCLASS)) {
+      if (parent.termType !== "NamedNode") continue;
+      state.treeExpanded.add(treeKey(parent.value));
+      queue.push(parent.value);
+    }
+  }
+}
+
 function selectEntity(iri) {
   const entity = state.indexes.entities.get(iri);
   if (!entity) {
@@ -1671,9 +1827,11 @@ function selectEntity(iri) {
       ? "RBox"
       : "TBox";
   state.selected = iri;
+  state.workbenchTab = "overview";
   state.graphExpanded = false;
   state.graph = null;
-  if (window.matchMedia?.("(max-width:760px)").matches) state.mobileRegion = "details";
+  expandSelectionPath();
+  if (window.matchMedia?.("(max-width:760px)").matches) state.mobileRegion = "canvas";
   syncNavigationUrl();
   localStorage.setItem("ontology-studio:last-selection", iri);
   rememberRecent(iri);
@@ -3091,6 +3249,243 @@ function renderCloudStatus() {
   target.setAttribute("data-state", state.cloudDirty ? "pending" : "ok");
 }
 
+function scopedModeEntities(mode = state.mode, sourceId = state.selectedOntology) {
+  const types = ENTITY_TYPES[mode] || [];
+  return [...state.indexes.entities.values()]
+    .filter((entity) => sourceId ? entity.sources.has(sourceId) : true)
+    .filter((entity) => entityTypesInSource(entity, sourceId).some((type) => types.includes(type)));
+}
+
+function treeKey(iri) {
+  return `${state.selectedOntology || "overview"}|${state.mode}|${iri}`;
+}
+
+function treePathContainsExpanded(iri, parentByChild) {
+  const key = treeKey(iri);
+  if (state.treeExpanded.has(key)) return true;
+  const parents = parentByChild.get(iri) || [];
+  return parents.some((parent) => treePathContainsExpanded(parent, parentByChild));
+}
+
+function classTreeRows(sourceId = state.selectedOntology) {
+  const entities = scopedModeEntities("TBox", sourceId);
+  const byIri = new Map(entities.map((entity) => [entity.iri, entity]));
+  const children = new Map();
+  const parents = new Map();
+  for (const entity of entities) {
+    for (const parent of outgoingValues(entity.iri, RDFS_SUBCLASS)) {
+      if (parent.termType !== "NamedNode" || !byIri.has(parent.value)) continue;
+      addMap(children, parent.value, entity.iri);
+      addMap(parents, entity.iri, parent.value);
+    }
+  }
+  const roots = entities
+    .filter((entity) => !(parents.get(entity.iri) || []).length)
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const query = normalizeSearchText(state.search);
+  const matching = query
+    ? new Set(entities.filter((entity) => entitySearchScore(entity) > 0).map((entity) => entity.iri))
+    : null;
+  const included = new Set(matching || []);
+  if (matching) {
+    for (const iri of matching) {
+      let queue = [...(parents.get(iri) || [])];
+      while (queue.length) {
+        const parent = queue.shift();
+        if (included.has(parent)) continue;
+        included.add(parent);
+        queue.push(...(parents.get(parent) || []));
+      }
+    }
+  }
+  const rows = [];
+  const visited = new Set();
+  const visit = (iri, depth) => {
+    if (visited.has(iri)) return;
+    visited.add(iri);
+    const entity = byIri.get(iri);
+    if (!entity || (included.size && !included.has(iri))) return;
+    const descendants = (children.get(iri) || []).filter((child) => !included.size || included.has(child));
+    rows.push({
+      iri,
+      entity,
+      label: entity.label,
+      kind: "class",
+      depth,
+      childCount: descendants.length,
+      expanded: Boolean(query) || state.treeExpanded.has(treeKey(iri)),
+      match: Boolean(query && matching?.has(iri)),
+    });
+    if (query || state.treeExpanded.has(treeKey(iri))) {
+      for (const child of descendants.sort((a, b) => byIri.get(a).label.localeCompare(byIri.get(b).label))) {
+        visit(child, depth + 1);
+      }
+    }
+  };
+  for (const root of roots) visit(root.iri, 0);
+  for (const entity of entities.sort((a, b) => a.label.localeCompare(b.label))) {
+    if (!visited.has(entity.iri) && (!included.size || included.has(entity.iri))) visit(entity.iri, 0);
+  }
+  return { rows, total: matching ? matching.size : entities.length };
+}
+
+function individualTreeRows(sourceId = state.selectedOntology) {
+  const entities = scopedModeEntities("ABox", sourceId);
+  const query = normalizeSearchText(state.search);
+  const groups = new Map();
+  for (const entity of entities) {
+    const types = entityTypesInSource(entity, sourceId)
+      .filter((type) => type !== OWL + "NamedIndividual");
+    const groupIris = types.length ? types : ["urn:ontology-studio:untyped-individuals"];
+    for (const groupIri of groupIris) {
+      if (!groups.has(groupIri)) {
+        const groupEntity = state.indexes.entities.get(groupIri);
+        groups.set(groupIri, {
+          iri: groupIri,
+          entity: groupEntity || null,
+          label: groupEntity?.label || (groupIri.startsWith("urn:ontology-studio:") ? "Unclassified individuals" : localName(groupIri)),
+          children: [],
+        });
+      }
+      groups.get(groupIri).children.push(entity);
+    }
+  }
+  const sortedGroups = [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
+  const rows = [];
+  for (const group of sortedGroups) {
+    const groupMatch = query && group.entity ? entitySearchScore(group.entity) > 0 : false;
+    const children = group.children
+      .filter((entity) => !query || groupMatch || entitySearchScore(entity) > 0)
+      .sort((a, b) => entitySearchScore(b) - entitySearchScore(a) || a.label.localeCompare(b.label));
+    if (query && !groupMatch && !children.length) continue;
+    const expanded = Boolean(query) || state.treeExpanded.has(treeKey(group.iri))
+      || children.some((entity) => entity.iri === state.selected);
+    rows.push({
+      iri: group.entity?.iri || "",
+      toggleKey: group.iri,
+      entity: group.entity,
+      label: group.label,
+      kind: "class",
+      depth: 0,
+      childCount: children.length,
+      expanded,
+      group: true,
+      match: groupMatch,
+    });
+    if (expanded) {
+      for (const entity of children) {
+        rows.push({
+          iri: entity.iri,
+          entity,
+          label: entity.label,
+          kind: "individual",
+          depth: 1,
+          childCount: 0,
+          expanded: false,
+          match: Boolean(query && entitySearchScore(entity) > 0),
+        });
+      }
+    }
+  }
+  return { rows, total: entities.length };
+}
+
+function propertyTreeRows(sourceId = state.selectedOntology) {
+  const entities = scopedModeEntities("RBox", sourceId);
+  const groups = [
+    [OWL + "ObjectProperty", "Object properties", "objectProperty"],
+    [OWL + "DatatypeProperty", "Datatype properties", "datatypeProperty"],
+    [OWL + "AnnotationProperty", "Annotation properties", "annotationProperty"],
+  ];
+  const query = normalizeSearchText(state.search);
+  const rows = [];
+  for (const [type, label, kind] of groups) {
+    const children = entities
+      .filter((entity) => entityTypesInSource(entity, sourceId).includes(type))
+      .filter((entity) => !query || entitySearchScore(entity) > 0)
+      .sort((a, b) => entitySearchScore(b) - entitySearchScore(a) || a.label.localeCompare(b.label));
+    if (!children.length) continue;
+    const expanded = Boolean(query) || state.treeExpanded.has(treeKey(type))
+      || children.some((entity) => entity.iri === state.selected);
+    rows.push({ iri: "", toggleKey: type, label, kind, depth: 0, childCount: children.length, expanded, group: true, match: false });
+    if (expanded) {
+      for (const entity of children) {
+        rows.push({
+          iri: entity.iri,
+          entity,
+          label: entity.label,
+          kind,
+          depth: 1,
+          childCount: 0,
+          expanded: false,
+          match: Boolean(query && entitySearchScore(entity) > 0),
+        });
+      }
+    }
+  }
+  return { rows, total: entities.length };
+}
+
+function navigatorTreeRows() {
+  if (state.mode === "TBox") return classTreeRows();
+  if (state.mode === "ABox") return individualTreeRows();
+  if (state.mode === "RBox") return propertyTreeRows();
+  return {
+    rows: visibleEntities().map((entity) => ({
+      iri: entity.iri,
+      entity,
+      label: entity.label,
+      kind: entityKindInSource(entity),
+      depth: 0,
+      childCount: 0,
+      expanded: false,
+      match: Boolean(normalizeSearchText(state.search)),
+    })),
+    total: visibleEntities().length,
+  };
+}
+
+function toggleTreeRow(key) {
+  const stored = treeKey(key);
+  if (state.treeExpanded.has(stored)) state.treeExpanded.delete(stored);
+  else state.treeExpanded.add(stored);
+  renderNavigator();
+  const restoreFocus = () => {
+    byId("entity-list")?.querySelector?.(`[data-tree-toggle="${CSS.escape(key)}"]`)?.focus();
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(restoreFocus);
+  else restoreFocus();
+}
+
+function boundedTreeRows(rows, limit = state.listLimit) {
+  const shown = rows.slice(0, limit);
+  const selected = state.selected && rows.find((row) => row.iri === state.selected);
+  if (selected && !shown.some((row) => row.iri === state.selected)) shown.push(selected);
+  return shown;
+}
+
+function renderNavigatorTree(list) {
+  const tree = navigatorTreeRows();
+  const shown = boundedTreeRows(tree.rows);
+  list.innerHTML = shown.length ? shown.map((row) => {
+    const selectable = Boolean(row.iri);
+    const editable = row.entity ? entityEditableInScope(row.entity) : false;
+    return `<div class="entity-tree-row ${state.selected === row.iri ? "selected" : ""} ${row.match ? "match" : ""} ${row.group ? "group" : ""}"
+        role="option" aria-selected="${state.selected === row.iri}" ${selectable ? `data-select="${esc(row.iri)}"` : ""}
+        tabindex="0" style="--depth:${Math.min(row.depth, 12)}">
+      <button class="tree-toggle ${row.childCount ? "" : "leaf"}" type="button"
+        ${row.childCount ? `data-tree-toggle="${esc(row.toggleKey || row.entity?.iri || row.iri || row.kind)}" aria-expanded="${row.expanded}"` : `aria-hidden="true" tabindex="-1"`}
+        aria-label="${row.expanded ? "Collapse" : "Expand"} ${esc(row.label)}">${row.childCount ? row.expanded ? "▾" : "▸" : " "}</button>
+      <span class="entity-kind ${editable ? "" : "imported"}" data-kind="${esc(row.kind)}" aria-hidden="true">${kindLetter(row.kind)}</span>
+      <span class="entity-tree-copy"><span class="entity-label">${esc(row.label)}</span><span class="entity-meta">${row.entity ? esc(displayIdentifier(row.entity.iri)) : row.group ? "group" : ""}</span></span>
+      ${row.childCount ? `<span class="tree-count" aria-label="${row.childCount} entries">${row.childCount}</span>` : ""}
+    </div>`;
+  }).join("") + (tree.rows.length > shown.length
+    ? `<div class="callout"><b>${shown.length} of ${tree.rows.length}</b> tree rows displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>`
+    : "")
+    : `<div class="empty-state"><h2>${state.search ? "No match" : "No entities"}</h2><p>${state.search ? `Nothing matches “${esc(state.search)}”. Try fewer words or check the spelling.` : `This ontology has no ${esc(state.mode)} entities.`}</p></div>`;
+}
+
 function renderNavigator() {
   const list = byId("entity-list");
   const overview = !state.selectedOntology;
@@ -3104,8 +3499,7 @@ function renderNavigator() {
   const sourceFilter = byId("source-filter");
   if (sourceFilter) sourceFilter.hidden = true;
   const searchDefinitions = byId("search-definitions");
-  const searchScope = searchDefinitions?.closest?.(".search-scope");
-  if (searchScope) searchScope.hidden = true;
+  if (searchDefinitions) searchDefinitions.checked = state.searchDefinitions;
   const addEntityButton = document.querySelector('.navigator-row [data-act="add-entity"]');
   if (addEntityButton) {
     const source = state.indexes.ontologySources.get(state.selectedOntology);
@@ -3135,60 +3529,106 @@ function renderNavigator() {
     }).join("");
     return;
   }
-  const entities = visibleEntities();
-  if (!entities.length) {
-    list.innerHTML = `<div class="empty-state"><p>No matching ${esc(state.mode)} entities in this ontology.</p><button class="primary" data-act="add-entity">Add entity</button></div>`;
-    return;
+  renderNavigatorTree(list);
+}
+
+function workbenchRelationMarkup(entity) {
+  const rows = semanticRelations(entity.iri);
+  const objectRows = rows.filter((row) => (row.direction === "in" ? row.subject : row.object).termType === "NamedNode");
+  const literalRows = rows.filter((row) => (row.direction === "in" ? row.subject : row.object).termType === "Literal");
+  const renderRow = (row) => {
+    const target = row.direction === "in" ? row.subject : row.object;
+    const value = target.termType === "NamedNode"
+      ? `<button class="entity-button" data-select="${esc(target.value)}">${esc(termLabel(target))}</button>`
+      : `<code>${esc(target.value)}</code>`;
+    return `<div class="workbench-relation-row"><span>${esc(row.relation)}</span>${value}<b>${row.direction === "in" ? "incoming" : "outgoing"}</b></div>`;
+  };
+  return `<section class="workbench-page"><header><h2>Asserted relationships</h2><p>${rows.length} direct statements. These are asserted relationships; no reasoner was run.</p></header>
+    <h3>Entities</h3><div class="workbench-relation-list">${objectRows.slice(0, state.listLimit).map(renderRow).join("") || `<p class="muted">No named entity relationships.</p>`}</div>
+    <h3>Literal values</h3><div class="workbench-relation-list">${literalRows.slice(0, state.listLimit).map(renderRow).join("") || `<p class="muted">No literal values.</p>`}</div>
+    ${rows.length > state.listLimit ? `<div class="callout">${state.listLimit} of ${rows.length} relationships shown.<button class="small" data-act="load-more-entities">Load next group</button></div>` : ""}
+  </section>`;
+}
+
+function workbenchClassificationMarkup(entity, kind) {
+  if (kind === "individual") {
+    const types = outgoingValues(entity.iri, RDF_TYPE)
+      .filter((term) => term.termType === "NamedNode" && term.value !== OWL + "NamedIndividual");
+    return `<section class="workbench-page"><header><h2>Classification</h2><p>Asserted classes for this named individual.</p></header>
+      <div class="workbench-entity-grid">${types.map((term) => `<button class="workbench-entity-card" data-select="${esc(term.value)}"><span class="entity-kind" data-kind="class">${kindLetter("class")}</span><b>${esc(termLabel(term))}</b><code>${esc(displayIdentifier(term.value))}</code></button>`).join("") || `<p class="muted">No class assertion beyond owl:NamedIndividual.</p>`}</div>
+    </section>`;
   }
-  const shown = entities.slice(0, state.listLimit);
-  list.innerHTML = shown.map((entity) => {
-    const sources = [...entity.sources].map((id) => state.indexes.ontologySources.get(id)?.label || sourceById(id)?.name || "");
-    const editable = entityEditableInScope(entity);
-    return `<button class="entity-row" role="option" data-select="${esc(entity.iri)}" aria-selected="${state.selected === entity.iri}">
-      <span class="entity-kind ${editable ? "" : "imported"}" data-kind="${entityKindInSource(entity)}">${kindLetter(entityKindInSource(entity))}</span>
-      <span class="entity-copy"><span class="entity-label">${esc(entity.label)}</span><span class="entity-meta">${esc(displayIdentifier(entity.iri))}</span></span>
-      <span class="entity-source">${editable ? "local" : "read-only"}${sources.length > 1 ? ` +${sources.length - 1}` : ""}</span>
-    </button>`;
-  }).join("") + (entities.length > shown.length
-    ? `<div class="callout" style="margin:8px"><b>${shown.length} of ${entities.length}</b> matching entities displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>`
-    : "");
+  if (kind === "class") {
+    const members = incomingValues(entity.iri, RDF_TYPE)
+      .filter((term) => term.termType === "NamedNode")
+      .map((term) => state.indexes.entities.get(term.value))
+      .filter((item) => item && entityTypesInSource(item).includes(OWL + "NamedIndividual"));
+    return `<section class="workbench-page"><header><h2>Individuals</h2><p>${members.length} named individuals are asserted as members of this class.</p></header>
+      <div class="workbench-entity-grid">${members.slice(0, state.listLimit).map((item) => `<button class="workbench-entity-card" data-select="${esc(item.iri)}"><span class="entity-kind" data-kind="individual">${kindLetter("individual")}</span><b>${esc(item.label)}</b><code>${esc(displayIdentifier(item.iri))}</code></button>`).join("") || `<p class="muted">No named individuals are directly asserted as members.</p>`}</div>
+      ${members.length > state.listLimit ? `<div class="callout"><b>${state.listLimit} of ${members.length}</b> individuals displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>` : ""}
+    </section>`;
+  }
+  const domains = outgoingValues(entity.iri, RDFS_DOMAIN);
+  const ranges = outgoingValues(entity.iri, RDFS_RANGE);
+  const usages = incomingValues(entity.iri, OWL + "onProperty");
+  return `<section class="workbench-page"><header><h2>Property usage</h2><p>Domain, range and restriction usage asserted in the loaded workspace.</p></header>
+    <dl class="detail-facts"><dt>Domain</dt><dd>${domains.map((term) => `<button class="entity-button" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`).join("") || `<span class="muted">Not asserted</span>`}</dd>
+    <dt>Range</dt><dd>${ranges.map((term) => `<button class="entity-button" data-select="${esc(term.value)}">${esc(termLabel(term))}</button>`).join("") || `<span class="muted">Not asserted</span>`}</dd>
+    <dt>Restrictions</dt><dd>${usages.length}</dd></dl>
+  </section>`;
+}
+
+function renderWorkbench() {
+  const entity = state.indexes.entities.get(state.selected);
+  if (!entity) return;
+  const kind = entityKindInSource(entity);
+  const tabs = [
+    ["overview", "Overview"],
+    ["relationships", "Relationships"],
+    [kind === "class" ? "individuals" : kind === "individual" ? "classification" : "usage", kind === "class" ? "Individuals" : kind === "individual" ? "Classification" : "Usage"],
+    ["turtle", "Turtle"],
+  ];
+  if (!tabs.some(([id]) => id === state.workbenchTab)) state.workbenchTab = "overview";
+  let page = "";
+  if (state.workbenchTab === "overview") {
+    page = `<div class="details-workbench">${byId("details")?.innerHTML || ""}</div>`;
+  } else if (state.workbenchTab === "relationships") {
+    page = workbenchRelationMarkup(entity);
+  } else if (state.workbenchTab === "turtle") {
+    page = `<section class="workbench-page"><header><h2>Asserted Turtle</h2><p>Outgoing statements for the selected entity.</p></header><pre class="raw-turtle">${esc(renderEntityTurtlePreview(entity.iri))}</pre></section>`;
+  } else {
+    page = workbenchClassificationMarkup(entity, kind);
+  }
+  byId("canvas-title").innerHTML = renderBreadcrumb(entity.iri);
+  const relations = semanticRelations(entity.iri);
+  byId("canvas-summary").textContent = `${kind} · ${relations.length} direct asserted relationships · ${entityEditableInScope(entity) ? "editable local entity" : "read-only imported entity"}`;
+  byId("canvas").innerHTML = `<div class="entity-workbench">
+    <nav class="workbench-tabs" aria-label="Selected entity sections">${tabs.map(([id, label]) =>
+      `<button class="${state.workbenchTab === id ? "active" : ""}" data-workbench-tab="${id}" aria-pressed="${state.workbenchTab === id}">${label}</button>`
+    ).join("")}</nav>
+    <div class="workbench-body">${page}</div>
+  </div>`;
+}
+
+function renderScopedEmpty(ontology) {
+  const counts = ontologySourceModels().models.find((model) => model.id === ontology.id);
+  const count = state.mode === "TBox" ? counts?.classes || 0
+    : state.mode === "ABox" ? counts?.individuals || 0
+      : state.mode === "RBox" ? (counts?.objectProperties || 0) + (counts?.datatypeProperties || 0) + (counts?.annotationProperties || 0)
+        : (counts?.concepts || 0) + (counts?.conceptSchemes || 0);
+  byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li aria-current="page"><strong>${esc(ontology.label)}</strong></li></ol></nav>`;
+  byId("canvas-summary").textContent = `${count} ${state.mode} ${count === 1 ? "entity" : "entities"} in this source`;
+  byId("canvas").innerHTML = `<div class="empty-state workbench-empty"><h2>Choose ${state.mode === "TBox" ? "a class" : state.mode === "ABox" ? "an individual" : state.mode === "RBox" ? "a property" : "a concept"}</h2><p>Use the expandable tree on the left. Search and selection remain scoped to ${esc(ontology.label)}.</p></div>`;
 }
 
 function renderCanvas() {
-  document.querySelectorAll("[data-layout]").forEach((button) => {
-    button.classList.toggle("active", button.dataset.layout === state.layout);
-    button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
-  });
-  const ontologyBack = byId("ontology-back");
-  if (ontologyBack) ontologyBack.hidden = !state.selectedOntology || state.mode === "TBox";
-  const expandAction = document.querySelector('.canvas-actions [data-act="expand"]');
-  if (expandAction) expandAction.hidden = true;
+  state.layout = "list";
+  state.graph = null;
   if (!state.selectedOntology) {
     const { models, links, unresolved } = visibleOntologies();
-    const canvas = byId("canvas");
-    const graph = buildOntologyOverviewModel(models, links);
-    const viewport = canvasGraphViewport(canvas);
-    if (!state.layoutManual) {
-      state.layout = defaultListLayout("overview", {
-        models,
-        links,
-        unresolved,
-        graph,
-        width: viewport.width,
-        height: viewport.height,
-      }) ? "list" : "graph";
-    }
-    document.querySelectorAll("[data-layout]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.layout === state.layout);
-      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
-    });
-    byId("canvas-title").textContent = "Ontology map";
-    const sourceLabel = `${models.length} ${models.length === 1 ? "source" : "sources"}`;
-    const linkLabel = `${links.length} ${links.length === 1 ? "connection" : "connections"}`;
-    const unresolvedLabel = unresolved.length ? ` · ${unresolved.length} unresolved ${unresolved.length === 1 ? "dependency" : "dependencies"}` : "";
-    byId("canvas-summary").textContent = `${sourceLabel} · ${linkLabel}${unresolvedLabel} · Choose a source to inspect only its declared content`;
-    if (state.layout === "list") renderOntologyOverviewList(models, links, unresolved);
-    else renderOntologyOverview(models, links, unresolved);
+    byId("canvas-title").textContent = "Ontology sources";
+    byId("canvas-summary").textContent = `${models.length} ${models.length === 1 ? "source" : "sources"} · Choose one to browse its classes, individuals and properties`;
+    renderOntologyOverviewList(models, links, unresolved);
     return;
   }
   const ontology = state.indexes.ontologySources.get(state.selectedOntology);
@@ -3196,89 +3636,18 @@ function renderCanvas() {
     showOntologyOverview();
     return;
   }
-  if (state.mode === "TBox" && !state.selected) {
-    const hierarchy = ontologyHierarchy(state.selectedOntology);
-    const canvas = byId("canvas");
-    if (!state.layoutManual) {
-      const viewport = canvasGraphViewport(canvas);
-      state.layout = defaultListLayout("hierarchy", {
-        ...hierarchy,
-        graph: buildOntologyHierarchyGraph(hierarchy),
-        width: viewport.width,
-        height: viewport.height,
-      }) ? "list" : "graph";
-    }
-    document.querySelectorAll("[data-layout]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.layout === state.layout);
-      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
-    });
-    if (expandAction) {
-      expandAction.hidden = hierarchy.truncated === 0 && !state.graphExpanded;
-      expandAction.textContent = state.graphExpanded ? "Collapse" : "Expand hierarchy";
-    }
-    byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li aria-current="page"><strong>${esc(ontology.label)}</strong></li></ol></nav>`;
-    const filtered = state.search.trim()
-      ? `${hierarchy.matchCount} ${hierarchy.matchCount === 1 ? "match" : "matches"} shown with asserted ancestry`
-      : `${hierarchy.classCount} ${hierarchy.classCount === 1 ? "class" : "classes"} in this ontology`;
-    const context = hierarchy.externalCount
-      ? `${hierarchy.externalCount} related ${hierarchy.externalCount === 1 ? "entity" : "entities"} from other ontologies`
-      : "No cross-ontology relations in this view";
-    const collapsed = hierarchy.truncated ? ` · ${hierarchy.truncated} deeper classes collapsed` : "";
-    byId("canvas-summary").textContent = `${filtered} · ${context}${collapsed}`;
-    if (state.layout === "list") renderOntologyHierarchyList(hierarchy);
-    else renderOntologyHierarchyGraph(hierarchy);
-    return;
-  }
-  if (state.mode === "Vocabulary") {
+  if (state.mode === "Vocabulary" && !state.selected) {
     const vocabulary = vocabularyEntities();
-    if (!state.layoutManual && defaultListLayout("vocabulary", vocabulary)) state.layout = "list";
-    document.querySelectorAll("[data-layout]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.layout === state.layout);
-      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
-    });
-    byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li><strong>${esc(ontology.label)}</strong></li><li aria-current="page">Vocabulary</li></ol></nav>`;
-    byId("canvas-summary").textContent = `${vocabulary.concepts} concepts · ${vocabulary.schemes} schemes · ${vocabulary.total > vocabulary.rows.length ? `${vocabulary.rows.length} shown, ${vocabulary.truncated} collapsed` : `${vocabulary.total} shown`}`;
-    if (state.selected && state.layout === "graph") {
-      const relations = semanticRelations(state.selected);
-      const shown = relations.slice(0, state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit);
-      renderGraph(shown);
-    } else {
-      renderVocabularyList(vocabulary);
-    }
+    byId("canvas-title").textContent = `${ontology.label} vocabulary`;
+    byId("canvas-summary").textContent = `${vocabulary.concepts} concepts · ${vocabulary.schemes} schemes`;
+    renderVocabularyList(vocabulary);
     return;
   }
   if (!state.selected) {
-    byId("canvas-title").textContent = ontology.label;
-    byId("canvas-summary").textContent = `Choose a ${state.mode === "ABox" ? "named individual" : "property"} from this ontology.`;
-    byId("canvas").innerHTML = `<div class="empty-state"><h2>${esc(state.mode)} in ${esc(ontology.label)}</h2><p>The navigator is scoped to this ontology only.</p></div>`;
+    renderScopedEmpty(ontology);
     return;
   }
-  if (expandAction) {
-    expandAction.hidden = false;
-    expandAction.textContent = state.graphExpanded ? "Collapse" : "Expand";
-  }
-  const relations = semanticRelations(state.selected);
-  const limit = state.graphExpanded ? state.project.preferences.graphLimit * 4 : state.project.preferences.graphLimit;
-  const shown = relations.slice(0, limit);
-  const total = relations.length;
-  const canvas = byId("canvas");
-  if (!state.layoutManual) {
-    const viewport = canvasGraphViewport(canvas);
-    state.layout = defaultListLayout("relationships", {
-      total,
-      graph: buildGraphModel(shown),
-      width: viewport.width,
-      height: viewport.height,
-    }) ? "list" : "graph";
-    document.querySelectorAll("[data-layout]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.layout === state.layout);
-      button.setAttribute("aria-pressed", String(button.dataset.layout === state.layout));
-    });
-  }
-  byId("canvas-title").innerHTML = renderBreadcrumb(state.selected);
-  byId("canvas-summary").textContent = `${shown.length} of ${total} direct asserted relationships shown${total > shown.length ? ` · ${total - shown.length} collapsed` : ""}`;
-  if (state.layout === "list") renderRelationList(shown);
-  else renderGraph(shown);
+  renderWorkbench();
 }
 
 function ancestorPath(iri) {
@@ -4085,6 +4454,7 @@ function renderGraph(rows) {
 function revealSelection() {
   if (!state.selected) return;
   byId("details")?.classList.remove("closed");
+  expandSelectionPath();
   state.graph = null;
   if (state.layout === "graph") renderCanvas();
   let row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
@@ -4093,9 +4463,9 @@ function revealSelection() {
     byId("search").value = "";
     state.sourceFilter = "all";
     byId("source-filter").value = "all";
-    renderNavigator();
-    row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
   }
+  renderNavigator();
+  row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
   if (row) {
     row.scrollIntoView({ block: "center" });
     row.focus();
@@ -4837,10 +5207,6 @@ function openCommandPalette() {
     ["Run structural checks", "run-checks", ""],
     ["Undo", "undo", "Ctrl Z"],
     ["Redo", "redo", "Ctrl Y"],
-    ["Show graph", "layout-graph", ""],
-    ["Show relationship list", "layout-list", ""],
-    ["Fit graph to view", "fit", ""],
-    ["Reset graph layout", "reset-view", ""],
     ["Change theme", "theme", ""],
     ["Manage namespaces", "namespaces", ""],
     ["Add module", "add-module", ""],
@@ -4963,7 +5329,7 @@ async function performAction(action, target) {
       case "toggle-pin":
         if (state.project.views[state.selected]) delete state.project.views[state.selected];
         else state.project.views[state.selected] = { layout: state.layout, savedAt: new Date().toISOString() };
-        setDirty(); renderNavigator(); renderDetails(); break;
+        setDirty(); renderNavigator(); renderDetails(); renderCanvas(); break;
       case "open-qc": openQc(); break;
       case "reveal-selection": revealSelection(); break;
       case "theme": cycleTheme(); break;
@@ -5341,7 +5707,7 @@ function bindEvents() {
   });
   window.addEventListener("popstate", (event) => applyNavigationUrl(event.state));
   byId("entity-list").addEventListener("keydown", (event) => {
-    const rows = [...byId("entity-list").querySelectorAll(".entity-row,.ontology-row")];
+    const rows = [...byId("entity-list").querySelectorAll(".entity-row,.entity-tree-row,.ontology-row")];
     const index = rows.indexOf(document.activeElement);
     if (index < 0) return;
     const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: rows.length - 1 }[event.key];
@@ -5362,6 +5728,20 @@ function bindEvents() {
       state.selected = null;
       syncNavigationUrl();
       render();
+      return;
+    }
+    const workbenchTab = event.target.closest("[data-workbench-tab]");
+    if (workbenchTab) {
+      event.preventDefault();
+      state.workbenchTab = workbenchTab.dataset.workbenchTab;
+      renderCanvas();
+      return;
+    }
+    const treeToggle = event.target.closest("[data-tree-toggle]");
+    if (treeToggle) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleTreeRow(treeToggle.dataset.treeToggle);
       return;
     }
     const layout = event.target.closest("[data-layout]");
@@ -5467,6 +5847,21 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
+    if (["Enter", " "].includes(event.key) && event.target.matches?.(".entity-tree-row")) {
+      event.preventDefault();
+      if (event.target.dataset.select) selectEntity(event.target.dataset.select);
+      return;
+    }
+    if (["ArrowRight", "ArrowLeft"].includes(event.key) && event.target.matches?.(".entity-tree-row")) {
+      const toggle = event.target.querySelector("[data-tree-toggle]");
+      if (!toggle) return;
+      const expanded = toggle.getAttribute("aria-expanded") === "true";
+      if (event.key === "ArrowRight" && !expanded || event.key === "ArrowLeft" && expanded) {
+        event.preventDefault();
+        toggleTreeRow(toggle.dataset.treeToggle);
+      }
+      return;
+    }
     const tag = event.target.tagName;
     const editing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
     if (event.target.id === "command-search" && ["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) {

@@ -52,6 +52,18 @@ try {
       newText: "if (false && !allowPartial) {",
       assertion: /mixed import waits for explicit recovery/,
     },
+    {
+      name: "fuzzy search disabled",
+      oldText: "  return best;\r\n}\r\n\r\nfunction ontologySourceModels()",
+      newText: "  return 0;\r\n}\r\n\r\nfunction ontologySourceModels()",
+      assertion: /fuzzy search ranks typo matches/,
+    },
+    {
+      name: "selected tree row omitted when paged",
+      oldText: "  if (selected && !shown.some((row) => row.iri === state.selected)) shown.push(selected);\r\n  return shown;",
+      newText: "  return shown;",
+      assertion: /bounded tree retains the selected off-page entity/,
+    },
   ];
   let killed = 0;
   let survived = 0;

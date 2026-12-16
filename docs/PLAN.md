@@ -101,16 +101,14 @@ Header:
 
 Body:
 
-- Left: ontology-source navigator on the workspace overview; a scoped entity list after opening
-  one ontology.
-- Center: ontology interconnection map first, then the asserted class hierarchy for the selected
-  ontology, with list mode as an alternative.
-- Right: selected entity details and editor.
+- Left: ontology-source navigator on the workspace overview; an expandable class, individual or
+  property tree after opening one ontology.
+- Right: selected-entity workbench with overview, relationship, classification/usage and Turtle
+  tabs.
 
 Responsive behavior:
 
-- Collapse the left navigator on narrow screens.
-- Put details in a drawer on narrow screens.
+- Switch between Browse and Entity regions on narrow screens.
 - Preserve useful keyboard navigation and a graph-independent list view.
 
 ## 6. Namespace management
@@ -179,7 +177,7 @@ Manage:
 
 ## 8. Selection and lineage
 
-Selecting an entity renders a bounded asserted subgraph:
+Selecting an entity renders a workbench of bounded asserted information:
 
 - The selected entity.
 - Direct parents and direct children for classes/properties.
@@ -188,18 +186,17 @@ Selecting an entity renders a bounded asserted subgraph:
 - Direct restrictions involving the selected class.
 - Cross-module and cross-namespace entities when directly connected.
 
-Larger neighborhoods are expanded only on request. The UI must state:
+Long relationship lists are expanded only on request. The UI must state:
 
 - What is visible.
 - How many direct neighbors exist.
 - Which expansions came from imported ontologies.
 
-The graph never defaults to the whole ontology. It must not hide orphan entities from the list
-view.
+The navigator must include orphan entities and must not depend on a graph visualization.
 
 ### 8.1 Hover behavior
 
-Hovering a node shows, after a short stable delay:
+Hovering an entity row shows, after a short stable delay:
 
 - Preferred label and CURIE.
 - Full IRI.
@@ -210,7 +207,7 @@ Hovering a node shows, after a short stable delay:
 - Property domain/range summary.
 - Direct relationship count.
 
-Hovering an edge shows:
+Hovering a relationship shows:
 
 - Relation/property label.
 - Predicate IRI.
@@ -222,13 +219,17 @@ Tooltips must be keyboard reachable and must not contain the only route to infor
 
 ### 8.2 Search
 
-Search matches:
+Search ranks:
 
 - Preferred and alternate labels.
 - Local names.
 - CURIEs.
 - Full IRIs.
 - Definitions only when the user enables that scope.
+
+Ranking supports exact, prefix, token, acronym and bounded typo/transposition matches. Search
+normalizes case, diacritics, punctuation and CamelCase boundaries while preserving stable IRI
+matching. Large ABox searches remain bounded and incremental.
 
 Results show label, CURIE, kind, source namespace, module/ontology and editability.
 

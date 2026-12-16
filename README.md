@@ -34,8 +34,9 @@ cloud access or uploading data.
 ## MVP features
 
 - Multi-module workspaces, namespaces and opaque stable IRI allocation.
-- TBox, ABox and RBox browsing with scoped graph and relationship-list views.
-- Search by label, CURIE, IRI and optional definition text.
+- Protégé-style class, individual and property trees with a graph-free entity workbench.
+- Ranked fuzzy search by label, alternate label, local name, notation, CURIE and full IRI,
+  with optional definition text.
 - Named class, property and individual authoring, with common OWL 2 DL forms.
 - Internal, non-editable structural blank nodes for restrictions and RDF lists.
 - Manchester-style expressions for equivalence and supported class expressions.
@@ -47,8 +48,8 @@ cloud access or uploading data.
 - Recoverable workspace reset with an optional backup ZIP; New, Reset, Reopen and Revert to session
   start keep the replaced workspace restorable from the Workspace menu.
 - Module, combined, selected-branch and whole-workspace exports.
-- Interactive relationship graph: parents above, children below, wrapped labels, pan, zoom,
-  draggable nodes with per-entity remembered layouts, and keyboard equivalents.
+- Expandable class hierarchy, class-grouped individual tree and property groups with kind-specific
+  colour and shape.
 - Workspace-level ontology map: modules and imports appear as hubs with class, property and
   individual spokes. Opening a hub scopes navigation and class hierarchy to that ontology only.
 - Ontology-aware search: a term such as a class label resolves to the source ontology containing it,
@@ -56,7 +57,7 @@ cloud access or uploading data.
 - Hierarchy breadcrumb, pinned and recent entities, resizable panels and a keyboard-driven
   command palette (`Ctrl K`).
 - System, light and dark themes.
-- Keyboard, reduced-motion, focus and graph/list accessibility alternatives.
+- Keyboard, reduced-motion and focus support with a graph-independent hierarchical navigator.
 - A dedicated Vocabulary view for SKOS concept schemes, concepts, alternate labels, notations
   and asserted broader, narrower, related and in-scheme navigation.
 - Aggregated ontology-source relationships with inspectable assertion evidence and explicit

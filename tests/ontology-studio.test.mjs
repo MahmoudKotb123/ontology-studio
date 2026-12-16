@@ -152,11 +152,16 @@ try {
     "entityCardFacts",
     "cardEmbedsRow",
     "canvasGraphViewport",
+    "entitySearchScore",
+    "textSearchScore",
+    "boundedDamerauDistance",
+    "boundedTreeRows",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
   a.ok("Vocabulary view is registered in the application shell", /data-view="Vocabulary"/.test(originalHtml));
-  a.ok("mobile Browse, Canvas and Details regions are registered", /data-mobile-region="browse"[\s\S]*data-mobile-region="canvas"[\s\S]*data-mobile-region="details"/.test(originalHtml));
+  a.ok("mobile Browse and Entity regions are registered", /data-mobile-region="browse"[\s\S]*data-mobile-region="canvas"/.test(originalHtml));
+  a.ok("graph layout controls are absent from the application shell", !/data-layout="graph"|data-act="zoom-in"|data-act="zoom-out"/.test(originalHtml));
   a.ok("application shell carries no CCH brand logo reference", !/cchbc|coca-cola hbc|#E41E2B/i.test(originalHtml));
   a.ok("application styles carry no CCH brand palette or logo selector", !/cchbc|cch-logo|#E41E2B/i.test(readFileSync(resolve(root, "site", "src", "styles.css"), "utf8")));
 
@@ -254,7 +259,7 @@ cc:Referenced rdfs:label "Referenced only"@en .
   ));
   app.state.selectedOntology = app.state.project.modules[0].id;
   app.state.mode = "TBox";
-  a.eq("ontology scope excludes classes from other sources", app.visibleEntities().map((entity) => entity.label), ["Cherry Coca Cola", "Coca Cola"]);
+  a.eq("ontology scope excludes classes from other sources", app.visibleEntities().map((entity) => entity.label), ["Coca Cola", "Cherry Coca Cola"]);
   a.ok("a class duplicated by an import stays editable in its local source",
     app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), app.state.project.modules[0].id));
   a.eq("a class duplicated by an import is read-only in the imported source",
@@ -368,6 +373,15 @@ cc:Referenced rdfs:label "Referenced only"@en .
   app.state.selected = null;
   app.state.search = "";
   app.state.listLimit = 300;
+
+  const canEntity = app.state.indexes.entities.get("https://ontology.example/product/value/Can");
+  a.eq("short unrelated labels do not receive fuzzy matches", app.entitySearchScore(canEntity, "Plastic bottle"), 0);
+  const petBottleEntity = app.state.indexes.entities.get("https://ontology.example/product/value/PetBottle");
+  a.ok("fuzzy search ranks typo matches", app.entitySearchScore(petBottleEntity, "Platic bottle") > 0);
+  app.state.selected = "selected-off-page";
+  const boundedTree = app.boundedTreeRows([{ iri: "first" }, { iri: "selected-off-page" }], 1);
+  a.ok("bounded tree retains the selected off-page entity", boundedTree.some((row) => row.iri === "selected-off-page"));
+  app.state.selected = null;
 
   a.eq("dense ontology overviews default to list mode", app.defaultListLayout("overview", { models: Array.from({ length: 9 }), links: [], unresolved: [] }), true);
   a.eq("small ontology overviews preserve graph readability choice", app.defaultListLayout("overview", { models: Array.from({ length: 2 }), links: [], unresolved: [] }), false);
