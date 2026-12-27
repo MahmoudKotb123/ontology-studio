@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "dependencies": [
+    {
+      "iri": "https://ontology.example/dependency",
+      "version": "fixture-1",
+      "source": "tests/fixtures/studio-review/dependencies/vendor/dependency.ttl",
+      "raw_sha256": "03b782f8667fbcde518af0e4931f1e00f6120a18a1c651c3a1d524f65b217787",
+      "local_path": "dependencies/vendor/dependency.ttl"
+    }
+  ]
+}

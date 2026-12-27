@@ -1,0 +1,16 @@
+@prefix cch: <https://cchellenic.org/id/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix value: <https://cchellenic.org/value/product/brand/> .
+
+<https://cchellenic.org/ontology/fixture/product-vocabulary>
+  a owl:Ontology ;
+  rdfs:label "Fixture Product vocabulary"@en ;
+  owl:imports <https://ontology.example/dependency> .
+
+value:fixture-cola
+  a owl:NamedIndividual, skos:Concept ;
+  rdfs:label "Fixture cola"@en ;
+  skos:prefLabel "Fixture cola"@en ;
+  skos:notation "COL" .

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "package_id": "fixture-product-review",
+  "source_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "questions": [
+    {
+      "question_id": "FIXTURE-001",
+      "category": "Product identity",
+      "priority": "Blocker",
+      "question": "Is Fixture Product Class Record the approved controlled combination?",
+      "current_evidence": "The fixture contains one governed combination record.",
+      "why_needed": "The owner must confirm the bounded meaning.",
+      "options": [
+        "Option A",
+        "Option B",
+        "Not applicable"
+      ],
+      "consequences": "A rejected meaning cannot enter a proposal.",
+      "recommendation": "Choose Option A for the positive fixture.",
+      "decision_owner_role": "Product business owner",
+      "affected_iris": [
+        "https://cchellenic.org/id/CCH_0000246"
+      ],
+      "competency_question_ids": [
+        "CCH-CQ-FIXTURE"
+      ],
+      "evidence_ids": [
+        "FIXTURE-E-001"
+      ]
+    }
+  ],
+  "term_packets": [],
+  "competency_packets": [],
+  "specialist_packets": [],
+  "batch_routes": []
+}

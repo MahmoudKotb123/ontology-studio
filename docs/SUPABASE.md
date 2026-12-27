@@ -56,6 +56,54 @@ The migration:
 An app without this migration fails closed: the sign-in gate reports that cloud authorization could
 not be verified.
 
+## Ontology review migration
+
+The review workflow uses a second migration:
+
+`supabase/migrations/20261227164500_ontology_review_events.sql`
+
+Do not apply this migration to production until Product reviewer assignments and
+the role model are approved.
+
+The migration adds:
+
+- `review_bundles`
+- `review_assignments`
+- `review_events`
+- `review_checkpoints`
+
+It revokes direct browser writes.
+Guarded functions append events and checkpoint selections.
+They verify:
+
+- The authenticated GitHub identity.
+- The active reviewer assignment and scope.
+- The package hash.
+- The latest question event.
+- The allowed state transition.
+- The required review reference for approval.
+
+Checkpoint restore writes a `checkpoint-restored` event.
+It does not update or delete an earlier event.
+
+## Pre-deployment OAuth verification
+
+Before the browser test, read the provider-side Supabase configuration:
+
+```powershell
+supabase config pull --workdir supabase
+```
+
+Assert that the pulled configuration has:
+
+1. the exact production Site URL;
+2. the exact production Pages redirect and any intended local redirect;
+3. the GitHub provider enabled.
+
+Do not report OAuth deployment verified from the outbound browser request
+alone. After those configuration assertions pass, run the browser sign-in and
+assert that authentication returns to the intended Pages URL.
+
 ## First-use check
 
 1. Deploy the `site/` directory.

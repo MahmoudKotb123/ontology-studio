@@ -19,6 +19,10 @@
   <script defer src="vendor/n3.min.js"></script>
   <script defer src="vendor/supabase.js"></script>
   <script defer src="src/supabase-config.js"></script>
+  <script defer src="src/review-schema.js"></script>
+  <script defer src="src/brand-guard.js"></script>
+  <script defer src="src/proposals.js"></script>
+  <script defer src="src/review.js"></script>
   <script defer src="src/cloud.js"></script>
   <script defer src="src/app.js"></script>
 </head>
@@ -46,13 +50,13 @@
       <button class="ghost" data-act="reset-workspace">Reset</button>
       <button class="ghost" data-act="cloud-menu">Cloud</button>
       <button class="ghost" data-act="workspace-menu" id="workspace-menu">Workspace</button>
-      <select id="module-select" aria-label="Active editable module"></select>
     </div>
     <nav class="mode-tabs" aria-label="Ontology view">
       <button data-view="TBox" class="active" aria-pressed="true">Classes</button>
       <button data-view="ABox" aria-pressed="false">Individuals</button>
       <button data-view="RBox" aria-pressed="false">Properties</button>
       <button data-view="Vocabulary" aria-pressed="false" hidden>Vocabulary</button>
+      <button data-view="Review" aria-pressed="false" hidden>Review</button>
     </nav>
     <div class="global-actions">
       <button class="command-button" data-act="command" aria-label="Commands" title="Command palette (Ctrl+K)"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Commands</span><kbd aria-hidden="true">Ctrl K</kbd></button>
@@ -77,12 +81,8 @@
           <kbd aria-hidden="true">/</kbd>
         </label>
         <div class="navigator-row">
-          <select id="source-filter" aria-label="Entity source">
-            <option value="all">All sources</option>
-            <option value="local">Local modules</option>
-            <option value="import">Imports</option>
-          </select>
           <button class="icon-button" data-act="add-entity" aria-label="Add entity"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+          <span class="navigator-scope-label">All loaded modules and imports</span>
         </div>
         <label class="search-scope"><input id="search-definitions" type="checkbox"> Include definitions in search</label>
       </div>
@@ -97,10 +97,6 @@
           <div id="canvas-title" class="canvas-title">Select an entity</div>
           <span id="canvas-summary" class="muted"></span>
         </div>
-        <button id="ontology-back" class="ghost small" data-act="ontology-overview" hidden>
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
-          All ontologies
-        </button>
         <span class="workbench-caption">Asserted view</span>
       </div>
       <div id="canvas" class="canvas" aria-live="polite"></div>

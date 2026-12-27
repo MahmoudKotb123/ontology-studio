@@ -1,0 +1,12 @@
+@prefix cch: <https://cchellenic.org/id/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://cchellenic.org/ontology/fixture/product-tbox>
+  a owl:Ontology ;
+  rdfs:label "Fixture Product TBox"@en ;
+  owl:imports <https://ontology.example/dependency> .
+
+cch:CCH_0000246
+  a owl:Class ;
+  rdfs:label "Product Class Record"@en .

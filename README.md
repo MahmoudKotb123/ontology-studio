@@ -50,10 +50,10 @@ cloud access or uploading data.
 - Module, combined, selected-branch and whole-workspace exports.
 - Expandable class hierarchy, class-grouped individual tree and property groups with kind-specific
   colour and shape.
-- Workspace-level ontology map: modules and imports appear as hubs with class, property and
-  individual spokes. Opening a hub scopes navigation and class hierarchy to that ontology only.
-- Ontology-aware search: a term such as a class label resolves to the source ontology containing it,
-  even when that entity is outside the first navigator page.
+- One workspace-wide ontology tree: classes from every module and import appear under `owl:Thing`,
+  with individuals grouped by asserted class and properties grouped by kind.
+- Workspace-wide search: a term resolves across every loaded module and import without requiring
+  source-ontology selection.
 - Hierarchy breadcrumb, pinned and recent entities, resizable panels and a keyboard-driven
   command palette (`Ctrl K`).
 - System, light and dark themes.
@@ -62,6 +62,9 @@ cloud access or uploading data.
   and asserted broader, narrower, related and in-scheme navigation.
 - Aggregated ontology-source relationships with inspectable assertion evidence and explicit
   unresolved-import status.
+- Contract-checked review ZIP import with read-only owner review, source-bound response envelopes
+  and decision-linked specialist proposal export.
+- Append-only Supabase review events and checkpoint restore records.
 - URL-backed ontology/entity/view/search state with browser Back and Forward restoration.
 - Focused Browse, Canvas and Details navigation on mobile and no-CORS import recovery inventory.
 
@@ -76,6 +79,8 @@ cloud access or uploading data.
 - Curated URLs are release-pinned; upgrades require a deliberate import action and review.
 - CCH ontology content can be loaded as ordinary workspace data. The product shell intentionally
   contains no CCH logo, CCH colour palette or CCH font.
+- Review packages are fail-closed. Product package approval, reviewer assignment and production
+  release remain outside the Studio application.
 
 ## Testing
 
@@ -90,6 +95,20 @@ SERVERLESS_KIT_ROOT=/path/to/serverless_kit/src/index.mjs node tests/ontology-st
 
 `SERVERLESS_KIT_ROOT` points at the canonical harness; the repository deliberately does not copy
 that shared test library.
+
+Run the review contract, security, brand and Supabase checks with:
+
+```text
+node tests/review.test.mjs
+node tests/review-security.test.mjs
+node tests/review-brand-guard.test.mjs
+node tests/review-mutation.mjs
+node tests/review-browser.mjs
+node tests/supabase.test.mjs
+```
+
+See [the Studio review contract](docs/STUDIO-REVIEW-CONTRACT.md) for package, response, proposal
+and rollback boundaries.
 
 Fixtures in [fixtures](fixtures) include valid structural OWL, an anonymous ABox blocker and a
 cyclic hierarchy.

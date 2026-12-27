@@ -42,7 +42,7 @@ try {
     },
     {
       name: "large ontology QC uses argument spread",
-      oldText: `for (const item of items) target.push(item);\r\n  return target;`,
+      oldText: `for (const item of items) target.push(item);\n  return target;`,
       newText: `return target.push(...items), target;`,
       assertion: /large ontology QC avoids argument limits/,
     },
@@ -53,16 +53,34 @@ try {
       assertion: /mixed import waits for explicit recovery/,
     },
     {
+      name: "review-only authoring enabled",
+      oldText: '  if (state.project?.review?.workspace_mode === "review-only") return false;',
+      newText: "  if (false) return false;",
+      assertion: /review-only mode blocks local ontology authoring/,
+    },
+    {
+      name: "stale review member accepted",
+      oldText: "    if (actual !== expected) throw new Error(`The review bundle changed; response submission is blocked for ${path}.`);",
+      newText: "    if (false) throw new Error(`The review bundle changed; response submission is blocked for ${path}.`);",
+      assertion: /a changed review member blocks response submission/,
+    },
+    {
       name: "fuzzy search disabled",
-      oldText: "  return best;\r\n}\r\n\r\nfunction ontologySourceModels()",
-      newText: "  return 0;\r\n}\r\n\r\nfunction ontologySourceModels()",
+      oldText: "  entity.searchScoreCache = { key: cacheKey, value: best };\n  return best;",
+      newText: "  entity.searchScoreCache = { key: cacheKey, value: 0 };\n  return 0;",
       assertion: /fuzzy search ranks typo matches/,
     },
     {
       name: "selected tree row omitted when paged",
-      oldText: "  if (selected && !shown.some((row) => row.iri === state.selected)) shown.push(selected);\r\n  return shown;",
+      oldText: "  if (selected && !shown.some((row) => row.iri === state.selected)) shown.push(selected);\n  return shown;",
       newText: "  return shown;",
       assertion: /bounded tree retains the selected off-page entity/,
+    },
+    {
+      name: "class members ignore subclass assertions",
+      oldText: "  for (const iri of classIris) {\n    for (const member of incomingValues(iri, RDF_TYPE)) {",
+      newText: "  for (const iri of [classIri]) {\n    for (const member of incomingValues(iri, RDF_TYPE)) {",
+      assertion: /class members include individuals typed through subclasses in other sources/,
     },
   ];
   let killed = 0;

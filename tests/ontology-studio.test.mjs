@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const kitRoot = process.env.SERVERLESS_KIT_ROOT;
@@ -84,6 +84,10 @@ const productBytes = [
   "site/src/styles.css",
   "site/src/supabase-config.js",
   "site/src/cloud.js",
+  "site/src/review-schema.js",
+  "site/src/review.js",
+  "site/src/proposals.js",
+  "site/src/brand-guard.js",
   "site/src/app.js",
   "site/src/worker.js",
   "site/vendor/n3.min.js",
@@ -98,6 +102,13 @@ const originalHtml = readFileSync(htmlPath, "utf8");
 const builtInPresets = /<script type="application\/json" id="built-in-presets">([\s\S]*?)<\/script>/.exec(originalHtml)?.[1] || "[]";
 const combinedScript = readFileSync(vendorPath, "utf8")
   + "\n;\nvar N3 = window.N3;\n"
+  + [
+    "site/src/review-schema.js",
+    "site/src/brand-guard.js",
+    "site/src/proposals.js",
+    "site/src/review.js",
+  ].map((path) => readFileSync(resolve(root, path), "utf8")).join("\n;\n")
+  + "\n;\n"
   + readFileSync(appPath, "utf8");
 const tempDir = mkdtempSync(join(tmpdir(), "ontology-studio-tests-"));
 const harnessPath = join(tempDir, "test-app.html");
@@ -156,12 +167,20 @@ try {
     "textSearchScore",
     "boundedDamerauDistance",
     "boundedTreeRows",
+    "classTreeRows",
+    "classMemberEntities",
+    "workbenchClassificationMarkup",
+    "reconcileSelectionSearch",
+    "inspectReviewPackage",
+    "importReviewPackage",
+    "assertReviewBundleCurrent",
   ], env, { indexedDB, quiet: true });
 
   a.ok("vendored N3 capability is available", app.n3Status().ok);
   a.ok("Vocabulary view is registered in the application shell", /data-view="Vocabulary"/.test(originalHtml));
   a.ok("mobile Browse and Entity regions are registered", /data-mobile-region="browse"[\s\S]*data-mobile-region="canvas"/.test(originalHtml));
   a.ok("graph layout controls are absent from the application shell", !/data-layout="graph"|data-act="zoom-in"|data-act="zoom-out"/.test(originalHtml));
+  a.ok("workspace source selectors are absent from the application shell", !/id="source-filter"|id="module-select"/.test(originalHtml));
   a.ok("application shell carries no CCH brand logo reference", !/cchbc|coca-cola hbc|#E41E2B/i.test(originalHtml));
   a.ok("application styles carry no CCH brand palette or logo selector", !/cchbc|cch-logo|#E41E2B/i.test(readFileSync(resolve(root, "site", "src", "styles.css"), "utf8")));
 
@@ -232,6 +251,7 @@ up:Product a owl:Class ; rdfs:label "Product"@en .
 cc:Beverage a owl:Class ; rdfs:label "Beverage"@en .
 cc:Beverage rdfs:subClassOf up:Product .
 cc:Referenced rdfs:label "Referenced only"@en .
+cc:SampleCola a owl:NamedIndividual, cc:CocaCola ; rdfs:label "Sample Cola"@en .
 `,
   });
   app.loadAllStores();
@@ -252,9 +272,9 @@ cc:Referenced rdfs:label "Referenced only"@en .
   ));
 
   app.state.search = "coca cola";
-  const searchOverview = app.visibleOntologies();
-  a.eq("global ontology search finds the source containing a hidden class", searchOverview.models.length, 1);
-  a.ok("global ontology search reports the matched contained entity", searchOverview.models[0].matchedEntities.some((entity) =>
+  app.state.selectedOntology = null;
+  const workspaceSearch = app.visibleEntities();
+  a.ok("workspace search is not split by source ontology", workspaceSearch.some((entity) =>
     entity.label === "Coca Cola"
   ));
   app.state.selectedOntology = app.state.project.modules[0].id;
@@ -262,6 +282,10 @@ cc:Referenced rdfs:label "Referenced only"@en .
   a.eq("ontology scope excludes classes from other sources", app.visibleEntities().map((entity) => entity.label), ["Coca Cola", "Cherry Coca Cola"]);
   a.ok("a class duplicated by an import stays editable in its local source",
     app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), app.state.project.modules[0].id));
+  app.state.project.review = { workspace_mode: "review-only" };
+  a.eq("review-only mode blocks local ontology authoring",
+    app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), app.state.project.modules[0].id), false);
+  delete app.state.project.review;
   a.eq("a class duplicated by an import is read-only in the imported source",
     app.entityEditableInScope(app.state.indexes.entities.get("https://example.org/coca-cola/Beverage"), "upstream-domain"), false);
   const scopedHierarchy = app.ontologyHierarchy(app.state.project.modules[0].id);
@@ -277,6 +301,27 @@ cc:Referenced rdfs:label "Referenced only"@en .
   app.state.listLimit = 300;
   app.state.search = "";
   app.state.selectedOntology = null;
+
+  app.state.mode = "TBox";
+  app.state.search = "";
+  const workspaceTree = app.classTreeRows();
+  a.eq("workspace tree starts with owl:Thing", workspaceTree.rows[0].label, "owl:Thing");
+  a.ok("workspace root is expanded by default", workspaceTree.rows[0].expanded);
+  a.ok("workspace tree includes the imported parent", workspaceTree.rows.some((row) => row.label === "Product"));
+  app.state.treeCollapsed.add("workspace|TBox|http://www.w3.org/2002/07/owl#Thing");
+  a.eq("collapsing owl:Thing leaves only the workspace root", app.classTreeRows().rows.length, 1);
+  app.state.treeCollapsed.clear();
+  const beverageMembers = app.classMemberEntities("https://example.org/coca-cola/Beverage");
+  a.eq("class members include individuals typed through subclasses in other sources", beverageMembers.map((entity) => entity.label), ["Sample Cola"]);
+  const beverage = app.state.indexes.entities.get("https://example.org/coca-cola/Beverage");
+  const beverageWorkbench = app.workbenchClassificationMarkup(beverage, "class");
+  a.ok("class member workbench does not report a loaded member as absent", !/No named individuals/.test(beverageWorkbench));
+  a.ok("class member workbench counts inherited loaded members", /1 named individuals are asserted/.test(beverageWorkbench));
+  app.state.selected = beverage.iri;
+  app.state.search = "Cherry";
+  a.ok("unrelated search clears when it would hide the selected entity", app.reconcileSelectionSearch());
+  a.eq("search reconciliation keeps the selected entity visible", app.state.search, "");
+  app.state.selected = null;
 
   const scopedProject = JSON.stringify(app.state.project);
   const synthetic = app.createWorkspace({ title: "Synthetic multi-source workspace", baseIRI: "https://ontology.example/synthetic/" });
@@ -460,7 +505,7 @@ cc:Referenced rdfs:label "Referenced only"@en .
   app.state.search = "PET";
   app.state.mobileRegion = "details";
   const url = new URL(app.navigationUrl());
-  a.eq("navigation URL carries ontology scope", url.searchParams.get("ontology"), "synthetic-values");
+  a.eq("navigation URL does not carry ontology scope", url.searchParams.get("ontology"), null);
   a.eq("navigation URL carries the selected entity", url.searchParams.get("entity"), "https://ontology.example/product/value/PetBottle");
   a.eq("navigation URL carries the active view", url.searchParams.get("view"), "Vocabulary");
   a.eq("navigation URL carries search", url.searchParams.get("q"), "PET");
@@ -527,6 +572,41 @@ ex:C a owl:Class ; obo:IAO_0000115 "Old definition"@en, "Ancienne definition"@fr
   const restored = await app.readZip(zip);
   a.eq("ZIP reader restores every stored entry", restored.size, 2);
   a.ok("ZIP reader preserves entry content", /ex:ElectricVehicle/.test(new TextDecoder().decode(restored.get("modules/main.ttl"))));
+
+  const reviewFixture = resolve(root, "tests", "fixtures", "studio-review");
+  const reviewEntries = [];
+  const collectReviewEntries = (directory) => {
+    for (const item of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, item.name);
+      if (item.isDirectory()) collectReviewEntries(path);
+      else reviewEntries.push({
+        name: relative(reviewFixture, path).replaceAll("\\", "/"),
+        bytes: readFileSync(path),
+      });
+    }
+  };
+  collectReviewEntries(reviewFixture);
+  const reviewZip = await app.createZip(reviewEntries);
+  Object.defineProperty(reviewZip, "name", { value: "fixture-product-review.zip" });
+  await app.importReviewPackage(reviewZip);
+  a.eq("review package imports the complete bounded closure", app.state.project.imports.length, 4);
+  a.eq("review package switches the workspace to review-only mode", app.state.project.review.workspace_mode, "review-only");
+  a.eq("review package imports owner questions", app.state.project.review.questions.length, 1);
+  a.eq("review package retains canonical package binding", app.state.project.review.package_sha256,
+    "696cfbf131d38147d01f3043b18299430bea26455a268e62f2c5283b7e27063e");
+  a.eq("review package cannot expose an editable module",
+    app.state.project.modules.some((module) => module.editable), false);
+  a.eq("review mode opens the Review tab", app.state.mode, "Review");
+  const originalReviewText = app.state.project.imports[0].text;
+  app.state.project.imports[0].text += "\n# changed review source\n";
+  let staleBlocked = false;
+  try {
+    await app.assertReviewBundleCurrent();
+  } catch (error) {
+    staleBlocked = /changed/.test(error.message);
+  }
+  a.ok("a changed review member blocks response submission", staleBlocked);
+  app.state.project.imports[0].text = originalReviewText;
 
   process.exitCode = a.report();
 } finally {

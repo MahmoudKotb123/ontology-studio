@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "evidence": [
+    {
+      "evidence_id": "FIXTURE-E-001",
+      "source_path": "ontology/product-class-records.ttl",
+      "source_sha256": "eb7f4395d5e13fe601a96e9fb5ec50aa121c251900e14cdfd60f442670f26e10",
+      "locator": "subject fixture-record",
+      "anchor": "Fixture Product Class Record",
+      "evidence_type": "ontology assertion",
+      "interpretation": "The fixture record is present in the bounded review graph."
+    }
+  ]
+}

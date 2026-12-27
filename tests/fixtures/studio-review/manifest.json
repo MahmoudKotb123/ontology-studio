@@ -1,0 +1,46 @@
+{
+  "cch_snapshot_manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cch_snapshot_version": "0.0.0-fixture.1",
+  "competency_question_ids": [
+    "CCH-CQ-FIXTURE"
+  ],
+  "evidence_index": "review/evidence-index.json",
+  "evidence_index_sha256": "d66e9f23ec6ece4d68c43e7f61e5f0155733500970a5425e526c167d80e1c83f",
+  "excluded_populations": [
+    "sku-material",
+    "private-material-abox",
+    "source-record"
+  ],
+  "expected_individual_counts_by_role": {
+    "atomic-code-value": 1,
+    "governed-combination-record": 1
+  },
+  "fixture_metadata": {
+    "decimal": 1.5,
+    "escaped": "A \"quoted\" value",
+    "integer": 7,
+    "text": "Café"
+  },
+  "hash_algorithm": "cch-canonical-tree-sha256-v1",
+  "included_populations": [
+    "atomic-code-value",
+    "governed-combination-record"
+  ],
+  "ontology_files": [
+    "ontology/product-class-records.ttl",
+    "ontology/product-tbox.ttl",
+    "ontology/product-vocabulary.ttl"
+  ],
+  "package_id": "fixture-product-review",
+  "package_sha256": "696cfbf131d38147d01f3043b18299430bea26455a268e62f2c5283b7e27063e",
+  "release_state": "development-review",
+  "review_envelope": "review/review-envelope.json",
+  "review_envelope_sha256": "fd78cc14f0bc000b1e86c7512d7632c0818f2009054f8939aca5079b44e20eb1",
+  "schema_version": 1,
+  "validation_files": [
+    "validation/competency.json",
+    "validation/reasoning.json",
+    "validation/shacl.json",
+    "validation/structural.json"
+  ]
+}

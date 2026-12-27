@@ -43,8 +43,8 @@ The user can:
 3. Import one or multiple Turtle files.
 4. Add frequently used ontologies from curated presets or a custom URL.
 5. Keep imported ontologies read-only and visually distinct from local modules.
-6. Browse an ontology-level hub-and-spoke map, then classes, individuals and properties in the
-   selected ontology's TBox, ABox and RBox views.
+6. Browse one workspace-wide class, individual and property hierarchy across every loaded module
+   and import.
 7. Search by label, alternate label, CURIE and full IRI.
 8. Select an entity and see only its asserted lineage and direct relationships.
 9. Follow lineage across namespace and module boundaries.
@@ -90,8 +90,7 @@ bulk operation explicitly lists every affected module.
 
 Header:
 
-- Workspace selector.
-- Module selector.
+- Workspace menu with editable-module selection.
 - TBox / ABox / RBox tabs.
 - Global search and command palette.
 - Validation state.
@@ -101,8 +100,8 @@ Header:
 
 Body:
 
-- Left: ontology-source navigator on the workspace overview; an expandable class, individual or
-  property tree after opening one ontology.
+- Left: one ontology tree rooted at `owl:Thing`, with expandable class, individual and property
+  groups across every loaded source.
 - Right: selected-entity workbench with overview, relationship, classification/usage and Turtle
   tabs.
 

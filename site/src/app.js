@@ -189,7 +189,9 @@ let state = {
   searchDefinitions: false,
   listLimit: 300,
   treeExpanded: new Set(),
+  treeCollapsed: new Set(),
   workbenchTab: "overview",
+  reviewQuestionId: null,
   graphExpanded: false,
   graph: null,
   mobileRegion: "browse",
@@ -782,14 +784,31 @@ function entityTypesInSource(entity, sourceId = state.selectedOntology) {
 }
 
 function entityKindInSource(entity, sourceId = state.selectedOntology) {
-  return entityKind({ ...entity, types: entityTypesInSource(entity, sourceId) });
+  const types = entityTypesInSource(entity, sourceId);
+  const kind = entityKind({ ...entity, types });
+  if (kind !== "unknown" || !isClassEntity(entity, sourceId)) return kind;
+  return "class";
 }
 
 function entityEditableInScope(entity, sourceId = state.selectedOntology) {
   if (!entity) return false;
-  if (!sourceId) return !entity.imported;
+  if (state.project?.review?.workspace_mode === "review-only") return false;
+  if (!sourceId) return entity.sources.has(state.project?.activeModule)
+    && Boolean(sourceById(state.project.activeModule)?.editable);
   const source = state.indexes.ontologySources.get(sourceId);
   return Boolean(source?.editable && entity.sources.has(sourceId));
+}
+
+function rowBelongsToSource(row, sourceId) {
+  return !sourceId || row.sourceId === sourceId || row.sourceIds?.includes(sourceId);
+}
+
+function isClassEntity(entity, sourceId = state.selectedOntology) {
+  if (!entity) return false;
+  if (entityTypesInSource(entity, sourceId).includes(OWL + "Class")) return true;
+  return (state.indexes.outgoing.get(entity.iri) || []).some((row) =>
+    row.predicate.value === RDFS_SUBCLASS && rowBelongsToSource(row, sourceId)
+  );
 }
 
 function kindLetter(kind) {
@@ -856,6 +875,9 @@ function setDirty() {
 }
 
 function applyMutation(label, mutate) {
+  if (state.project?.review?.workspace_mode === "review-only") {
+    throw new Error("Ontology authoring is disabled in a review-only workspace.");
+  }
   const before = snapshotProject();
   try {
     mutate();
@@ -874,6 +896,10 @@ function applyMutation(label, mutate) {
 }
 
 function undo() {
+  if (state.project?.review?.workspace_mode === "review-only") {
+    showToast("Ontology editing and history actions are disabled in a review-only workspace.", "error");
+    return;
+  }
   const item = state.undo.pop();
   if (!item) return;
   state.redo.push({ label: item.label, before: snapshotProject() });
@@ -887,6 +913,10 @@ function undo() {
 }
 
 function redo() {
+  if (state.project?.review?.workspace_mode === "review-only") {
+    showToast("Ontology editing and history actions are disabled in a review-only workspace.", "error");
+    return;
+  }
   const item = state.redo.pop();
   if (!item) return;
   state.undo.push({ label: item.label, before: snapshotProject() });
@@ -1030,10 +1060,8 @@ function rebuildIndexes() {
     }
   }
   state.indexes = indexes;
-  if (state.selectedOntology && !indexes.ontologySources.has(state.selectedOntology)) {
-    state.selectedOntology = null;
-    state.selected = null;
-  }
+  state.selectedOntology = null;
+  if (state.selected && !indexes.entities.has(state.selected)) state.selected = null;
   updateSourceFilter();
 }
 
@@ -1217,7 +1245,9 @@ function workerTask(type, payload) {
 function visibleEntities() {
   const modeTypes = ENTITY_TYPES[state.mode] || [];
   return [...state.indexes.entities.values()]
-    .filter((entity) => entityTypesInSource(entity).some((type) => modeTypes.includes(type)))
+    .filter((entity) => state.mode === "TBox"
+      ? isClassEntity(entity)
+      : entityTypesInSource(entity).some((type) => modeTypes.includes(type)))
     .filter((entity) => !state.selectedOntology || entity.sources.has(state.selectedOntology))
     .filter((entity) => state.sourceFilter === "all"
       || state.sourceFilter === "local" && !entity.imported
@@ -1369,6 +1399,15 @@ function entitySearchScore(entity, query = state.search) {
   return best;
 }
 
+function reconcileSelectionSearch() {
+  if (!state.search || !state.selected) return false;
+  const entity = state.indexes.entities.get(state.selected);
+  if (!entity || entitySearchScore(entity, state.search) > 0) return false;
+  state.search = "";
+  if (byId("search")) byId("search").value = "";
+  return true;
+}
+
 function ontologySourceModels() {
   const models = [...(state.indexes.ontologySources?.values() || [])].map((source) => {
     const entities = [...state.indexes.entities.values()].filter((entity) => entity.sources.has(source.id));
@@ -1507,9 +1546,8 @@ function visibleOntologies(query = state.search) {
 }
 
 function vocabularyEntities(sourceId = state.selectedOntology, query = state.search) {
-  if (!sourceId) return { concepts: [], schemes: [], rows: [], total: 0, truncated: 0 };
   const allEntities = [...state.indexes.entities.values()]
-    .filter((entity) => entity.sources.has(sourceId))
+    .filter((entity) => !sourceId || entity.sources.has(sourceId))
     .filter((entity) => entityTypesInSource(entity, sourceId).some((type) => ENTITY_TYPES.Vocabulary.includes(type)));
   const entities = allEntities
     .filter((entity) => entityMatchesSearch(entity, query))
@@ -1546,10 +1584,11 @@ function selectOntology(sourceId) {
     showToast("The ontology source is not present in the loaded workspace.", "error");
     return;
   }
-  state.selectedOntology = sourceId;
+  state.selectedOntology = null;
   state.selected = null;
   state.workbenchTab = "overview";
   state.treeExpanded.clear();
+  state.treeCollapsed.clear();
   const sourceModel = ontologySourceModels().models.find((model) => model.id === sourceId);
   state.mode = ontologyDefaultMode(sourceModel);
   state.layoutManual = false;
@@ -1570,6 +1609,7 @@ function showOntologyOverview() {
   state.selected = null;
   state.workbenchTab = "overview";
   state.treeExpanded.clear();
+  state.treeCollapsed.clear();
   state.search = "";
   state.graph = null;
   state.listLimit = 300;
@@ -1583,11 +1623,11 @@ function showOntologyOverview() {
 function navigationUrl() {
   if (!window.location) return "";
   const url = new URL(window.location.href || "http://localhost/");
+  url.searchParams.delete("ontology");
   const values = {
     workspace: state.project?.id || "",
-    ontology: state.selectedOntology || "",
     entity: state.selected || "",
-    view: state.selectedOntology ? state.mode : "",
+    view: state.mode,
     layout: state.layout,
     q: state.search,
     region: state.mobileRegion,
@@ -1630,12 +1670,8 @@ function applyNavigationUrl(historyState = null) {
   if (workspaceId && workspaceId !== state.project.id) {
     setBanner("This link names a different local workspace. The current IndexedDB workspace is still open; open the matching workspace ZIP or cloud copy before using the link.", "warn");
   }
-  const sourceId = params.get("ontology");
   const entityIri = params.get("entity");
-  if (sourceId && state.indexes.ontologySources.has(sourceId)) state.selectedOntology = sourceId;
-  else if (entityIri && state.indexes.entities.has(entityIri)) {
-    state.selectedOntology = [...state.indexes.entities.get(entityIri).sources][0] || null;
-  } else state.selectedOntology = null;
+  state.selectedOntology = null;
   state.selected = entityIri && state.indexes.entities.has(entityIri) ? entityIri : null;
   const requestedMode = params.get("view");
   if (["TBox", "ABox", "RBox", "Vocabulary"].includes(requestedMode)) state.mode = requestedMode;
@@ -1649,6 +1685,7 @@ function applyNavigationUrl(historyState = null) {
   state.layout = "list";
   state.layoutManual = true;
   state.search = params.get("q") || "";
+  reconcileSelectionSearch();
   expandSelectionPath();
   const requestedRegion = params.get("region");
   state.mobileRegion = requestedRegion === "details"
@@ -1778,10 +1815,13 @@ function ontologyHierarchy(sourceId = state.selectedOntology, query = state.sear
 function expandSelectionPath() {
   const entity = state.indexes.entities.get(state.selected);
   if (!entity) return;
+  state.treeCollapsed.delete(treeKey(OWL + "Thing"));
   const kind = entityKindInSource(entity);
   if (kind === "individual") {
     for (const type of entityTypesInSource(entity).filter((value) => value !== OWL + "NamedIndividual")) {
-      state.treeExpanded.add(treeKey(type));
+      const key = treeKey(type);
+      state.treeExpanded.add(key);
+      state.treeCollapsed.delete(key);
     }
     return;
   }
@@ -1794,7 +1834,9 @@ function expandSelectionPath() {
     seen.add(child);
     for (const parent of outgoingValues(child, RDFS_SUBCLASS)) {
       if (parent.termType !== "NamedNode") continue;
-      state.treeExpanded.add(treeKey(parent.value));
+      const key = treeKey(parent.value);
+      state.treeExpanded.add(key);
+      state.treeCollapsed.delete(key);
       queue.push(parent.value);
     }
   }
@@ -1806,18 +1848,7 @@ function selectEntity(iri) {
     showToast("The entity is not present in the loaded workspace.", "error");
     return;
   }
-  if (state.selectedOntology && !entity.sources.has(state.selectedOntology)) {
-    const sourceIds = [...entity.sources];
-    const nextSourceId = sourceIds.find((id) => sourceById(id)?.editable) || sourceIds[0];
-    if (nextSourceId) {
-      state.selectedOntology = nextSourceId;
-      const nextSource = sourceById(nextSourceId);
-      if (nextSource) activateEditableSource(nextSource);
-    }
-    state.search = "";
-    if (byId("search")) byId("search").value = "";
-    state.sourceFilter = "all";
-  }
+  state.selectedOntology = null;
   const kind = entityKindInSource(entity);
   state.mode = ["concept", "conceptScheme"].includes(kind)
     ? "Vocabulary"
@@ -1827,6 +1858,7 @@ function selectEntity(iri) {
       ? "RBox"
       : "TBox";
   state.selected = iri;
+  reconcileSelectionSearch();
   state.workbenchTab = "overview";
   state.graphExpanded = false;
   state.graph = null;
@@ -3005,13 +3037,157 @@ async function readZip(file) {
     if (flags & 0x08) throw new Error("ZIP data descriptors are not supported; export with store method disabled.");
     if (method !== 0) throw new Error("Compressed project ZIP entries are not supported by this minimal reader.");
     const name = decoder.decode(bytes.slice(pos + 30, pos + 30 + nameLength));
+    if (window.OntologyReviewSchema) window.OntologyReviewSchema.normalizeMemberPath(name);
+    if (entries.has(name)) throw new Error(`ZIP contains a duplicate member: ${name}`);
     const start = pos + 30 + nameLength + extraLength;
     const data = bytes.slice(start, start + compressed);
     if (crc32(data) !== crc) throw new Error(`ZIP entry ${name} failed its CRC check.`);
     entries.set(name, data);
     pos = start + compressed;
   }
+  while (pos + 46 <= bytes.length && view.getUint32(pos, true) === 0x02014b50) {
+    const versionMadeBy = view.getUint16(pos + 4, true);
+    const nameLength = view.getUint16(pos + 28, true);
+    const extraLength = view.getUint16(pos + 30, true);
+    const commentLength = view.getUint16(pos + 32, true);
+    const attributes = view.getUint32(pos + 38, true);
+    const mode = attributes >>> 16;
+    const name = decoder.decode(bytes.slice(pos + 46, pos + 46 + nameLength));
+    if (versionMadeBy >>> 8 === 3 && (mode & 0o170000) === 0o120000) {
+      throw new Error(`ZIP symlink is forbidden: ${name}`);
+    }
+    pos += 46 + nameLength + extraLength + commentLength;
+  }
   return entries;
+}
+
+async function inspectReviewPackage(file) {
+  if (!window.OntologyReviewSchema || !window.OntologyReview) {
+    throw new Error("The review contract modules are unavailable.");
+  }
+  const entries = await readZip(file);
+  const verified = await window.OntologyReviewSchema.verifyPackage(entries);
+  const lock = JSON.parse(new TextDecoder().decode(entries.get("dependencies/dependencies.lock.json")));
+  const sourcePaths = [...new Set([
+    ...verified.manifest.ontology_files,
+    ...(Array.isArray(lock.dependencies) ? lock.dependencies.map((dependency) => dependency.local_path) : []),
+    ...[...entries.keys()].filter((path) =>
+      path.startsWith("dependencies/vendor/")
+      && [".ttl", ".owl", ".rdf"].some((extension) => path.endsWith(extension))
+    ),
+  ])];
+  const parsedSources = [];
+  const sourceHashes = {};
+  for (const path of sourcePaths) {
+    const bytes = entries.get(path);
+    if (!bytes) throw new Error(`Package is missing ontology source ${path}.`);
+    const text = new TextDecoder().decode(bytes);
+    const parsed = parseOntologyDocument(text, "");
+    if (!parsed.ok) throw new Error(`${path}: ${parsed.error}`);
+    const quads = parsed.quads;
+    parsedSources.push({
+      path,
+      text,
+      quads,
+      prefixes: parsed.prefixes || {},
+    });
+    sourceHashes[path] = await window.OntologyReviewSchema.sha256Hex(bytes);
+  }
+  const packageCheck = await window.OntologyReview.inspectPackage(entries, parsedSources, verified);
+  return { entries, verified, parsedSources, sourceHashes, packageCheck };
+}
+
+async function importReviewPackage(file) {
+  const checked = await inspectReviewPackage(file);
+  const { verified, parsedSources, sourceHashes, packageCheck } = checked;
+  const next = createWorkspace({
+    title: `Review · ${verified.manifest.package_id}`,
+    description: "Contract-reviewed ontology package. Ontology authoring is disabled.",
+    baseIRI: "https://ontology-studio.invalid/review/",
+  });
+  next.modules[0].name = "review-workspace";
+  next.modules[0].editable = false;
+  next.modules[0].text = `@prefix owl: <${OWL}> .\n@prefix rdfs: <${RDFS}> .\n<urn:ontology-studio:${slug(verified.manifest.package_id)}> a owl:Ontology ; rdfs:label "Ontology Studio review workspace" .\n`;
+  next.imports = parsedSources.map((source) => {
+    const identity = source.quads.find((quad) =>
+      quad.predicate.value === RDF_TYPE && quad.object.value === `${OWL}Ontology`
+    )?.subject.value || "";
+    return {
+      id: uid(),
+      name: source.path.split("/").pop(),
+      packagePath: source.path,
+      text: source.text,
+      url: identity,
+      prefixes: source.prefixes,
+      editable: false,
+      importedAt: new Date().toISOString(),
+    };
+  });
+  next.review = {
+    workspace_mode: "review-only",
+    package_id: verified.manifest.package_id,
+    package_sha256: verified.manifest.package_sha256,
+    source_fingerprint: verified.review.source_fingerprint,
+    cch_snapshot_version: verified.manifest.cch_snapshot_version,
+    cch_snapshot_manifest_sha256: verified.manifest.cch_snapshot_manifest_sha256,
+    ontology_files: verified.manifest.ontology_files,
+    review_envelope_sha256: verified.manifest.review_envelope_sha256,
+    evidence_index_sha256: verified.manifest.evidence_index_sha256,
+    included_populations: verified.manifest.included_populations,
+    excluded_populations: verified.manifest.excluded_populations,
+    expected_individual_counts_by_role: verified.manifest.expected_individual_counts_by_role,
+    competency_question_ids: verified.manifest.competency_question_ids,
+    validation_files: verified.manifest.validation_files,
+    questions: verified.review.questions,
+    packets: {
+      term: verified.review.term_packets,
+      competency: verified.review.competency_packets,
+      specialist: verified.review.specialist_packets,
+      batch: verified.review.batch_routes,
+    },
+    evidence_ids: verified.evidenceIds,
+    source_hashes: sourceHashes,
+    responses: {},
+    events: [],
+    imported_at: new Date().toISOString(),
+    imported_file: file.name,
+    package_check: packageCheck,
+    allow_ontology_edit: false,
+    allow_response_edit: true,
+    allow_proposal_export: false,
+  };
+  for (const question of verified.review.questions) {
+    next.review.responses[question.question_id] = {
+      question_id: question.question_id,
+      selected_option: "",
+      answer: "",
+      rationale: "",
+      review_reference: "",
+      decision_owner: question.decision_owner_role,
+      status: "open",
+    };
+  }
+  await replaceProject(next, `imported review package ${verified.manifest.package_id}`);
+  state.mode = "Review";
+  state.reviewQuestionId = verified.review.questions[0]?.question_id || null;
+  render();
+  showToast(`Review package ${verified.manifest.package_id} imported atomically.`);
+}
+
+async function assertReviewBundleCurrent() {
+  const review = state.project?.review;
+  if (!review) return;
+  const expectedSources = Object.keys(review.source_hashes || {});
+  const packageImports = state.project.imports.filter((item) => item.packagePath);
+  if (packageImports.length !== expectedSources.length) {
+    throw new Error("The review package import closure changed; response submission is blocked.");
+  }
+  for (const [path, expected] of Object.entries(review.source_hashes || {})) {
+    const source = state.project.imports.find((item) => item.packagePath === path);
+    if (!source) throw new Error(`Review package member is missing: ${path}`);
+    const actual = await window.OntologyReviewSchema.sha256Hex(new TextEncoder().encode(source.text));
+    if (actual !== expected) throw new Error(`The review bundle changed; response submission is blocked for ${path}.`);
+  }
 }
 
 async function exportWorkspaceZip() {
@@ -3087,6 +3263,8 @@ async function replaceProject(next, reason, cloudRevision = null, cloudDirty = c
   }
   state.selected = null;
   state.selectedOntology = null;
+  state.treeExpanded.clear();
+  state.treeCollapsed.clear();
   state.qc = null;
   state.graph = null;
   state.search = "";
@@ -3192,10 +3370,13 @@ async function exportSelectedTurtle() {
 
 function renderStatus() {
   if (!state.project) return;
-  byId("module-select").innerHTML = state.project.modules
-    .map((module) => `<option value="${esc(module.id)}">${esc(module.name)}${module.editable ? "" : " (read-only)"}</option>`)
-    .join("");
-  byId("module-select").value = state.project.activeModule;
+  const moduleSelect = byId("module-select");
+  if (moduleSelect) {
+    moduleSelect.innerHTML = state.project.modules
+      .map((module) => `<option value="${esc(module.id)}">${esc(module.name)}${module.editable ? "" : " (read-only)"}</option>`)
+      .join("");
+    moduleSelect.value = state.project.activeModule;
+  }
   byId("build-note").textContent = state.project.title;
   byId("workspace-menu").title = state.project.title;
   byId("save-state").textContent = state.dirty ? "Unsaved · autosaving…" : "Saved locally";
@@ -3203,29 +3384,31 @@ function renderStatus() {
   renderCloudStatus();
   byId("selection-state").textContent = state.selected
     ? displayIdentifier(state.selected)
-    : state.selectedOntology
-      ? state.indexes.ontologySources.get(state.selectedOntology)?.label || "Ontology selected"
-      : "Ontology overview";
+    : state.project.title;
   const qc = state.qc;
   byId("qc-state").textContent = qc
     ? `${qc.counts.errors ? `${qc.counts.errors} blocking` : "Checks clear"} · ${qc.counts.findings} findings · No reasoner was run`
     : "Checks not run";
   byId("qc-state").setAttribute("data-state", !qc ? "idle" : qc.counts.errors ? "error" : qc.counts.findings ? "pending" : "ok");
   const modeTabs = document.querySelector(".mode-tabs");
-  if (modeTabs) modeTabs.hidden = !state.selectedOntology;
+  if (modeTabs) modeTabs.hidden = false;
   const vocabularyButton = document.querySelector('[data-view="Vocabulary"]');
   if (vocabularyButton) {
-    const source = ontologySourceModels().models.find((model) => model.id === state.selectedOntology);
-    vocabularyButton.hidden = !source || source.concepts + source.conceptSchemes === 0;
+    vocabularyButton.hidden = ![...state.indexes.entities.values()].some((entity) =>
+      entity.types.includes(SKOS_CONCEPT) || entity.types.includes(SKOS_SCHEME)
+    );
   }
+  const reviewButton = document.querySelector('[data-view="Review"]');
+  if (reviewButton) reviewButton.hidden = !state.project.review;
   document.querySelectorAll("[data-view]").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === state.mode);
     button.setAttribute("aria-pressed", String(button.dataset.view === state.mode));
   });
   const undo = document.querySelector('[data-act="undo"]');
   const redo = document.querySelector('[data-act="redo"]');
-  if (undo) undo.disabled = state.undo.length === 0;
-  if (redo) redo.disabled = state.redo.length === 0;
+  const reviewOnly = state.project.review?.workspace_mode === "review-only";
+  if (undo) undo.disabled = reviewOnly || state.undo.length === 0;
+  if (redo) redo.disabled = reviewOnly || state.redo.length === 0;
   const focus = document.querySelector('[data-act="focus-selection"]');
   if (focus) focus.hidden = !state.selected || state.layout !== "graph";
 }
@@ -3253,11 +3436,13 @@ function scopedModeEntities(mode = state.mode, sourceId = state.selectedOntology
   const types = ENTITY_TYPES[mode] || [];
   return [...state.indexes.entities.values()]
     .filter((entity) => sourceId ? entity.sources.has(sourceId) : true)
-    .filter((entity) => entityTypesInSource(entity, sourceId).some((type) => types.includes(type)));
+    .filter((entity) => mode === "TBox"
+      ? isClassEntity(entity, sourceId)
+      : entityTypesInSource(entity, sourceId).some((type) => types.includes(type)));
 }
 
 function treeKey(iri) {
-  return `${state.selectedOntology || "overview"}|${state.mode}|${iri}`;
+  return `workspace|${state.mode}|${iri}`;
 }
 
 function treePathContainsExpanded(iri, parentByChild) {
@@ -3304,8 +3489,10 @@ function classTreeRows(sourceId = state.selectedOntology) {
     if (visited.has(iri)) return;
     visited.add(iri);
     const entity = byIri.get(iri);
-    if (!entity || (included.size && !included.has(iri))) return;
-    const descendants = (children.get(iri) || []).filter((child) => !included.size || included.has(child));
+    if (!entity || (matching && !included.has(iri))) return;
+    const descendants = (children.get(iri) || []).filter((child) => !matching || included.has(child));
+    const expanded = Boolean(query)
+      || state.treeExpanded.has(treeKey(iri)) && !state.treeCollapsed.has(treeKey(iri));
     rows.push({
       iri,
       entity,
@@ -3313,20 +3500,69 @@ function classTreeRows(sourceId = state.selectedOntology) {
       kind: "class",
       depth,
       childCount: descendants.length,
-      expanded: Boolean(query) || state.treeExpanded.has(treeKey(iri)),
+      memberCount: classMemberEntities(iri).length,
+      expanded,
       match: Boolean(query && matching?.has(iri)),
     });
-    if (query || state.treeExpanded.has(treeKey(iri))) {
+    if (expanded) {
       for (const child of descendants.sort((a, b) => byIri.get(a).label.localeCompare(byIri.get(b).label))) {
         visit(child, depth + 1);
       }
     }
   };
-  for (const root of roots) visit(root.iri, 0);
-  for (const entity of entities.sort((a, b) => a.label.localeCompare(b.label))) {
-    if (!visited.has(entity.iri) && (!included.size || included.has(entity.iri))) visit(entity.iri, 0);
+  const visibleRoots = roots.filter((root) => !matching || included.has(root.iri));
+  const thingKey = treeKey(OWL + "Thing");
+  const thingExpanded = Boolean(query) || !state.treeCollapsed.has(thingKey);
+  rows.push({
+    iri: "",
+    toggleKey: OWL + "Thing",
+    label: "owl:Thing",
+    kind: "class",
+    depth: 0,
+    childCount: visibleRoots.length,
+    expanded: thingExpanded,
+    group: true,
+    syntheticRoot: true,
+    match: false,
+  });
+  if (thingExpanded) {
+    for (const root of visibleRoots) visit(root.iri, 1);
+  }
+  if (thingExpanded) {
+    for (const entity of entities.sort((a, b) => a.label.localeCompare(b.label))) {
+      if (!visited.has(entity.iri) && (!matching || included.has(entity.iri))) visit(entity.iri, 1);
+    }
   }
   return { rows, total: matching ? matching.size : entities.length };
+}
+
+function classMemberEntities(classIri) {
+  state.indexes.classMemberCache ||= new Map();
+  if (state.indexes.classMemberCache.has(classIri)) {
+    return state.indexes.classMemberCache.get(classIri);
+  }
+  const classIris = new Set([classIri]);
+  const queue = [classIri];
+  while (queue.length) {
+    const current = queue.shift();
+    for (const child of incomingValues(current, RDFS_SUBCLASS)) {
+      if (child.termType !== "NamedNode" || classIris.has(child.value)) continue;
+      classIris.add(child.value);
+      queue.push(child.value);
+    }
+  }
+  const members = new Map();
+  for (const iri of classIris) {
+    for (const member of incomingValues(iri, RDF_TYPE)) {
+      if (member.termType !== "NamedNode") continue;
+      const entity = state.indexes.entities.get(member.value);
+      if (!entity || !entity.types.includes(OWL + "NamedIndividual")) continue;
+      members.set(entity.iri, entity);
+    }
+  }
+  const rows = [...members.values()].sort((a, b) => a.label.localeCompare(b.label));
+  state.indexes.classMemberCache.set(classIri, rows);
+  return rows;
 }
 
 function individualTreeRows(sourceId = state.selectedOntology) {
@@ -3447,8 +3683,16 @@ function navigatorTreeRows() {
 
 function toggleTreeRow(key) {
   const stored = treeKey(key);
-  if (state.treeExpanded.has(stored)) state.treeExpanded.delete(stored);
-  else state.treeExpanded.add(stored);
+  const wasExpanded = byId("entity-list")
+    ?.querySelector?.(`[data-tree-toggle="${CSS.escape(key)}"]`)
+    ?.getAttribute("aria-expanded") === "true";
+  if (wasExpanded) {
+    state.treeExpanded.delete(stored);
+    state.treeCollapsed.add(stored);
+  } else {
+    state.treeExpanded.add(stored);
+    state.treeCollapsed.delete(stored);
+  }
   renderNavigator();
   const restoreFocus = () => {
     byId("entity-list")?.querySelector?.(`[data-tree-toggle="${CSS.escape(key)}"]`)?.focus();
@@ -3477,7 +3721,7 @@ function renderNavigatorTree(list) {
         ${row.childCount ? `data-tree-toggle="${esc(row.toggleKey || row.entity?.iri || row.iri || row.kind)}" aria-expanded="${row.expanded}"` : `aria-hidden="true" tabindex="-1"`}
         aria-label="${row.expanded ? "Collapse" : "Expand"} ${esc(row.label)}">${row.childCount ? row.expanded ? "▾" : "▸" : " "}</button>
       <span class="entity-kind ${editable ? "" : "imported"}" data-kind="${esc(row.kind)}" aria-hidden="true">${kindLetter(row.kind)}</span>
-      <span class="entity-tree-copy"><span class="entity-label">${esc(row.label)}</span><span class="entity-meta">${row.entity ? esc(displayIdentifier(row.entity.iri)) : row.group ? "group" : ""}</span></span>
+      <span class="entity-tree-copy"><span class="entity-label">${esc(row.label)}</span><span class="entity-meta">${row.entity ? esc(displayIdentifier(row.entity.iri)) : row.group ? row.syntheticRoot ? "unified workspace" : "group" : ""}${Number.isFinite(row.memberCount) ? ` · ${row.memberCount} ${row.memberCount === 1 ? "individual" : "individuals"}` : ""}</span></span>
       ${row.childCount ? `<span class="tree-count" aria-label="${row.childCount} entries">${row.childCount}</span>` : ""}
     </div>`;
   }).join("") + (tree.rows.length > shown.length
@@ -3488,47 +3732,43 @@ function renderNavigatorTree(list) {
 
 function renderNavigator() {
   const list = byId("entity-list");
-  const overview = !state.selectedOntology;
   const search = byId("search");
+  const reviewMode = state.mode === "Review" && state.project.review;
+  if (reviewMode) {
+    const questions = state.project.review.questions.filter((question) =>
+      !state.search || `${question.question_id} ${question.question}`.toLowerCase().includes(state.search.toLowerCase())
+    );
+    search.placeholder = "Question, priority or ID";
+    search.setAttribute("aria-label", "Search review questions");
+    const addButton = document.querySelector('.navigator-row [data-act="add-entity"]');
+    if (addButton) addButton.hidden = true;
+    byId("quick-access").hidden = true;
+    list.setAttribute("aria-label", "Review questions");
+    list.innerHTML = questions.map((question) => {
+      const response = state.project.review.responses[question.question_id];
+      return `<button class="ontology-row ${state.reviewQuestionId === question.question_id ? "selected" : ""}"
+          type="button" data-review-question="${esc(question.question_id)}">
+        <span class="entity-kind" data-kind="review">Q</span>
+        <span class="entity-tree-copy"><span class="entity-label">${esc(question.question)}</span>
+        <span class="entity-meta">${esc(question.priority)} · ${esc(question.question_id)} · ${esc(response?.status || "open")}</span></span>
+      </button>`;
+    }).join("") || `<div class="empty-state"><h2>No review match</h2><p>Try another question or ID.</p></div>`;
+    return;
+  }
   if (search) {
-    search.placeholder = overview
-      ? "Ontology, class, concept, CURIE or IRI"
-      : state.mode === "Vocabulary" ? "Concept, notation, CURIE or IRI" : "Entity, CURIE or IRI";
-    search.setAttribute("aria-label", overview ? "Search ontologies and contained entities" : "Search scoped entities");
+    search.placeholder = state.mode === "Vocabulary"
+      ? "Concept, notation, CURIE or IRI"
+      : "Entity, CURIE or IRI";
+    search.setAttribute("aria-label", "Search all loaded entities");
   }
   const sourceFilter = byId("source-filter");
   if (sourceFilter) sourceFilter.hidden = true;
   const searchDefinitions = byId("search-definitions");
   if (searchDefinitions) searchDefinitions.checked = state.searchDefinitions;
   const addEntityButton = document.querySelector('.navigator-row [data-act="add-entity"]');
-  if (addEntityButton) {
-    const source = state.indexes.ontologySources.get(state.selectedOntology);
-    addEntityButton.hidden = overview || Boolean(source?.imported);
-  }
-  byId("entity-list").setAttribute("aria-label", overview ? "Ontologies" : "Entities");
+  if (addEntityButton) addEntityButton.hidden = Boolean(state.project.review);
+  byId("entity-list").setAttribute("aria-label", "Workspace entities");
   renderQuickAccess();
-  if (overview) {
-    const { models } = visibleOntologies();
-    if (!models.length) {
-      list.innerHTML = `<div class="empty-state"><h2>No ontology match</h2><p>Nothing in the ontology names or contained entities matches “${esc(state.search)}”.</p></div>`;
-      return;
-    }
-    list.innerHTML = models.map((model) => {
-      const matches = state.search.trim() && model.matchedEntities.length
-        ? `<span class="ontology-match">${model.matchedEntities.length} matching ${model.matchedEntities.length === 1 ? "entity" : "entities"}${model.matchedEntities[0] ? ` · ${esc(model.matchedEntities[0].label)}` : ""}</span>`
-        : "";
-      return `<button class="ontology-row" role="option" data-ontology="${esc(model.id)}" aria-label="${esc(`${model.label}, ${model.classes} ${model.classes === 1 ? "class" : "classes"}`)}">
-        <span class="ontology-avatar ${model.imported ? "imported" : ""}" aria-hidden="true">${esc(model.label.slice(0, 2).toUpperCase())}</span>
-        <span class="ontology-copy">
-          <span class="ontology-label">${esc(model.label)}</span>
-          <span class="ontology-meta">${model.classes} classes · ${model.objectProperties + model.datatypeProperties + model.annotationProperties} properties · ${model.individuals} individuals · ${model.concepts} concepts</span>
-          ${matches}
-        </span>
-        <span class="ontology-origin">${model.imported ? "Import" : "Local"}</span>
-      </button>`;
-    }).join("");
-    return;
-  }
   renderNavigatorTree(list);
 }
 
@@ -3559,12 +3799,9 @@ function workbenchClassificationMarkup(entity, kind) {
     </section>`;
   }
   if (kind === "class") {
-    const members = incomingValues(entity.iri, RDF_TYPE)
-      .filter((term) => term.termType === "NamedNode")
-      .map((term) => state.indexes.entities.get(term.value))
-      .filter((item) => item && entityTypesInSource(item).includes(OWL + "NamedIndividual"));
-    return `<section class="workbench-page"><header><h2>Individuals</h2><p>${members.length} named individuals are asserted as members of this class.</p></header>
-      <div class="workbench-entity-grid">${members.slice(0, state.listLimit).map((item) => `<button class="workbench-entity-card" data-select="${esc(item.iri)}"><span class="entity-kind" data-kind="individual">${kindLetter("individual")}</span><b>${esc(item.label)}</b><code>${esc(displayIdentifier(item.iri))}</code></button>`).join("") || `<p class="muted">No named individuals are directly asserted as members.</p>`}</div>
+    const members = classMemberEntities(entity.iri);
+    return `<section class="workbench-page"><header><h2>Individuals</h2><p>${members.length} named individuals are asserted as this class or one of its subclasses in the loaded workspace.</p></header>
+      <div class="workbench-entity-grid">${members.slice(0, state.listLimit).map((item) => `<button class="workbench-entity-card" data-select="${esc(item.iri)}"><span class="entity-kind" data-kind="individual">${kindLetter("individual")}</span><b>${esc(item.label)}</b><code>${esc(displayIdentifier(item.iri))}</code></button>`).join("") || `<p class="muted">No named individuals are asserted as this class or one of its subclasses.</p>`}</div>
       ${members.length > state.listLimit ? `<div class="callout"><b>${state.listLimit} of ${members.length}</b> individuals displayed.<br><button class="small" data-act="load-more-entities">Load next group</button></div>` : ""}
     </section>`;
   }
@@ -3578,6 +3815,74 @@ function workbenchClassificationMarkup(entity, kind) {
   </section>`;
 }
 
+function questionsForEntity(iri) {
+  return (state.project.review?.questions || []).filter((question) => question.affected_iris.includes(iri));
+}
+
+function reviewResponseFields(question) {
+  const response = state.project.review.responses[question.question_id] || {
+    selected_option: "", answer: "", rationale: "", review_reference: "",
+    decision_owner: question.decision_owner_role, status: "open",
+  };
+  return `<div class="review-response form-grid" data-question-id="${esc(question.question_id)}">
+    <label for="review-option-${esc(question.question_id)}">Selected option</label>
+    <select id="review-option-${esc(question.question_id)}" name="selected-option" required>
+      <option value="">Choose an option</option>
+      ${question.options.map((option) => `<option value="${esc(option)}" ${response.selected_option === option ? "selected" : ""}>${esc(option)}</option>`).join("")}
+    </select>
+    <label for="review-answer-${esc(question.question_id)}">Answer or decision</label>
+    <textarea id="review-answer-${esc(question.question_id)}" name="answer" required>${esc(response.answer)}</textarea>
+    <label for="review-rationale-${esc(question.question_id)}">Rationale</label>
+    <textarea id="review-rationale-${esc(question.question_id)}" name="rationale" required>${esc(response.rationale)}</textarea>
+    <label for="review-reference-${esc(question.question_id)}">Review reference</label>
+    <input id="review-reference-${esc(question.question_id)}" name="review-reference" value="${esc(response.review_reference)}" required>
+    <label for="review-owner-${esc(question.question_id)}">Decision owner identity</label>
+    <input id="review-owner-${esc(question.question_id)}" name="decision-owner" value="${esc(response.decision_owner)}" required>
+    <label for="review-status-${esc(question.question_id)}">Response status</label>
+    <select id="review-status-${esc(question.question_id)}" name="response-status">
+      ${["answered", "needs-evidence", "deferred"].map((status) => `<option value="${status}" ${response.status === status ? "selected" : ""}>${esc(status)}</option>`).join("")}
+    </select>
+    <div></div>
+    <button type="button" class="primary" data-act="save-review-response" data-question="${esc(question.question_id)}">Save authenticated response</button>
+  </div>`;
+}
+
+function reviewQuestionMarkup(question) {
+  const response = state.project.review.responses[question.question_id];
+  const evidence = question.evidence_ids.map((id) => `<code>${esc(id)}</code>`).join(" ");
+  const affected = question.affected_iris.map((iri) => state.indexes.entities.has(iri)
+    ? `<button class="chip" data-select="${esc(iri)}">${esc(preferredLabel(iri))}</button>`
+    : `<span class="chip external-dependency">${esc(displayIdentifier(iri))} · external evidence</span>`
+  ).join("");
+  const competency = question.competency_question_ids.map((id) => `<code>${esc(id)}</code>`).join(" ");
+  return `<article class="review-question-card">
+    <header><span class="chip">${esc(question.priority)}</span><span class="chip">${esc(response?.status || "open")}</span><h2>${esc(question.question)}</h2><code>${esc(question.question_id)}</code></header>
+    <section><h3>Context</h3><p>${esc(question.current_evidence)}</p><h3>Why this decision is needed</h3><p>${esc(question.why_needed)}</p></section>
+    <section><h3>Options</h3><ol>${question.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ol></section>
+    <section><h3>Consequences</h3><p>${esc(question.consequences)}</p><h3>Recommendation</h3><p>${esc(question.recommendation)}</p></section>
+    <section><h3>Decision owner</h3><p>${esc(question.decision_owner_role)}</p><h3>Affected terms</h3><div class="chip-row">${affected || `<span class="muted">None named</span>`}</div><h3>Competency questions</h3><p>${competency || "None named"}</p><h3>Evidence</h3><p>${evidence || "None named"}</p></section>
+    <section><h3>Owner response</h3>${reviewResponseFields(question)}</section>
+  </article>`;
+}
+
+function renderReviewOverview() {
+  const questions = state.project.review.questions;
+  const selected = questions.find((question) => question.question_id === state.reviewQuestionId) || questions[0];
+  byId("canvas-title").textContent = `Review · ${state.project.review.package_id}`;
+  byId("canvas-summary").textContent = `${questions.length} questions · package ${state.project.review.package_sha256} · review-only`;
+  byId("canvas").innerHTML = selected
+    ? `<div class="review-workspace">${reviewQuestionMarkup(selected)}</div>`
+    : `<div class="empty-state"><h2>No review questions</h2><p>The package has no owner questions.</p></div>`;
+}
+
+function renderEntityReviewMarkup(entity) {
+  const questions = questionsForEntity(entity.iri);
+  if (!questions.length) {
+    return `<section class="workbench-page"><header><h2>Review</h2></header><p class="muted">No review questions affect this entity.</p></section>`;
+  }
+  return `<section class="workbench-page review-entity-page"><header><h2>Review questions</h2><p>${questions.length} package question${questions.length === 1 ? "" : "s"} affect this entity.</p></header>${questions.map((question) => reviewQuestionMarkup(question)).join("")}</section>`;
+}
+
 function renderWorkbench() {
   const entity = state.indexes.entities.get(state.selected);
   if (!entity) return;
@@ -3588,12 +3893,15 @@ function renderWorkbench() {
     [kind === "class" ? "individuals" : kind === "individual" ? "classification" : "usage", kind === "class" ? "Individuals" : kind === "individual" ? "Classification" : "Usage"],
     ["turtle", "Turtle"],
   ];
+  if (questionsForEntity(entity.iri).length) tabs.splice(3, 0, ["review", "Review"]);
   if (!tabs.some(([id]) => id === state.workbenchTab)) state.workbenchTab = "overview";
   let page = "";
   if (state.workbenchTab === "overview") {
     page = `<div class="details-workbench">${byId("details")?.innerHTML || ""}</div>`;
   } else if (state.workbenchTab === "relationships") {
     page = workbenchRelationMarkup(entity);
+  } else if (state.workbenchTab === "review") {
+    page = renderEntityReviewMarkup(entity);
   } else if (state.workbenchTab === "turtle") {
     page = `<section class="workbench-page"><header><h2>Asserted Turtle</h2><p>Outgoing statements for the selected entity.</p></header><pre class="raw-turtle">${esc(renderEntityTurtlePreview(entity.iri))}</pre></section>`;
   } else {
@@ -3601,7 +3909,7 @@ function renderWorkbench() {
   }
   byId("canvas-title").innerHTML = renderBreadcrumb(entity.iri);
   const relations = semanticRelations(entity.iri);
-  byId("canvas-summary").textContent = `${kind} · ${relations.length} direct asserted relationships · ${entityEditableInScope(entity) ? "editable local entity" : "read-only imported entity"}`;
+  byId("canvas-summary").textContent = `${kind} · ${relations.length} direct asserted relationships · ${entityEditableInScope(entity) ? "editable in active module" : "read-only in active module"}`;
   byId("canvas").innerHTML = `<div class="entity-workbench">
     <nav class="workbench-tabs" aria-label="Selected entity sections">${tabs.map(([id, label]) =>
       `<button class="${state.workbenchTab === id ? "active" : ""}" data-workbench-tab="${id}" aria-pressed="${state.workbenchTab === id}">${label}</button>`
@@ -3610,41 +3918,30 @@ function renderWorkbench() {
   </div>`;
 }
 
-function renderScopedEmpty(ontology) {
-  const counts = ontologySourceModels().models.find((model) => model.id === ontology.id);
-  const count = state.mode === "TBox" ? counts?.classes || 0
-    : state.mode === "ABox" ? counts?.individuals || 0
-      : state.mode === "RBox" ? (counts?.objectProperties || 0) + (counts?.datatypeProperties || 0) + (counts?.annotationProperties || 0)
-        : (counts?.concepts || 0) + (counts?.conceptSchemes || 0);
-  byId("canvas-title").innerHTML = `<nav class="breadcrumb" aria-label="Ontology scope"><ol><li><button class="crumb" data-act="ontology-overview">All ontologies</button></li><li aria-current="page"><strong>${esc(ontology.label)}</strong></li></ol></nav>`;
-  byId("canvas-summary").textContent = `${count} ${state.mode} ${count === 1 ? "entity" : "entities"} in this source`;
-  byId("canvas").innerHTML = `<div class="empty-state workbench-empty"><h2>Choose ${state.mode === "TBox" ? "a class" : state.mode === "ABox" ? "an individual" : state.mode === "RBox" ? "a property" : "a concept"}</h2><p>Use the expandable tree on the left. Search and selection remain scoped to ${esc(ontology.label)}.</p></div>`;
+function renderWorkspaceEmpty() {
+  const count = scopedModeEntities(state.mode, null).length;
+  const noun = state.mode === "TBox" ? "class" : state.mode === "ABox" ? "individual" : state.mode === "RBox" ? "property" : "concept";
+  byId("canvas-title").textContent = state.project.title;
+  byId("canvas-summary").textContent = `${count} ${noun}${count === 1 ? "" : "s"} across all loaded modules and imports`;
+  byId("canvas").innerHTML = `<div class="empty-state workbench-empty"><h2>Choose ${noun === "individual" ? "an" : "a"} ${noun}</h2><p>Start at owl:Thing and expand the workspace-wide hierarchy. Search covers every loaded module and import.</p></div>`;
 }
 
 function renderCanvas() {
   state.layout = "list";
   state.graph = null;
-  if (!state.selectedOntology) {
-    const { models, links, unresolved } = visibleOntologies();
-    byId("canvas-title").textContent = "Ontology sources";
-    byId("canvas-summary").textContent = `${models.length} ${models.length === 1 ? "source" : "sources"} · Choose one to browse its classes, individuals and properties`;
-    renderOntologyOverviewList(models, links, unresolved);
-    return;
-  }
-  const ontology = state.indexes.ontologySources.get(state.selectedOntology);
-  if (!ontology) {
-    showOntologyOverview();
+  if (state.mode === "Review" && state.project.review) {
+    renderReviewOverview();
     return;
   }
   if (state.mode === "Vocabulary" && !state.selected) {
     const vocabulary = vocabularyEntities();
-    byId("canvas-title").textContent = `${ontology.label} vocabulary`;
+    byId("canvas-title").textContent = `${state.project.title} vocabulary`;
     byId("canvas-summary").textContent = `${vocabulary.concepts} concepts · ${vocabulary.schemes} schemes`;
     renderVocabularyList(vocabulary);
     return;
   }
   if (!state.selected) {
-    renderScopedEmpty(ontology);
+    renderWorkspaceEmpty();
     return;
   }
   renderWorkbench();
@@ -3695,15 +3992,9 @@ function rememberRecent(iri) {
 function renderQuickAccess() {
   const box = byId("quick-access");
   if (!box || !state.project) return;
-  if (!state.selectedOntology) {
-    box.hidden = true;
-    box.innerHTML = "";
-    return;
-  }
   const pinned = Object.keys(state.project.views || {}).filter((iri) => state.indexes.entities.has(iri));
-  const scoped = (iri) => state.indexes.entities.get(iri)?.sources.has(state.selectedOntology);
-  const recent = recentEntities().filter((iri) => state.indexes.entities.has(iri) && scoped(iri) && !pinned.includes(iri)).slice(0, 6);
-  const visiblePinned = pinned.filter(scoped);
+  const recent = recentEntities().filter((iri) => state.indexes.entities.has(iri) && !pinned.includes(iri)).slice(0, 6);
+  const visiblePinned = pinned;
   const chips = (items) => items.map((iri) => `<button class="chip quick-chip ${iri === state.selected ? "current" : ""}" data-select="${esc(iri)}" title="${esc(curie(iri))}">${esc(preferredLabel(iri))}</button>`).join("");
   box.hidden = !visiblePinned.length && !recent.length;
   box.innerHTML = `${visiblePinned.length ? `<details class="quick-section" open><summary>Pinned <span>${visiblePinned.length}</span></summary><div class="chip-row">${chips(visiblePinned)}</div></details>` : ""}${recent.length ? `<details class="quick-section" open><summary>Recent <span>${recent.length}</span></summary><div class="chip-row">${chips(recent)}</div></details>` : ""}`;
@@ -4462,7 +4753,7 @@ function revealSelection() {
     state.search = "";
     byId("search").value = "";
     state.sourceFilter = "all";
-    byId("source-filter").value = "all";
+    if (byId("source-filter")) byId("source-filter").value = "all";
   }
   renderNavigator();
   row = byId("entity-list").querySelector(`[data-select="${CSS.escape(state.selected)}"]`);
@@ -4675,10 +4966,7 @@ function truncate(value, length) {
 function renderDetails() {
   const details = byId("details");
   if (!state.selected) {
-    const ontology = state.indexes.ontologySources.get(state.selectedOntology);
-    details.innerHTML = ontology
-      ? `<div class="empty-state"><h2>${esc(ontology.label)}</h2><p>Select a class to inspect identity, asserted parents and source-specific relationships.</p></div>`
-      : `<div class="empty-state"><h2>Choose an ontology</h2><p>Open a hub to inspect only its classes and asserted hierarchy. Search also finds entities inside every source.</p></div>`;
+    details.innerHTML = `<div class="empty-state"><h2>${esc(state.project.title)}</h2><p>Select a class, individual or property from the workspace-wide hierarchy.</p></div>`;
     return;
   }
   const entity = state.indexes.entities.get(state.selected);
@@ -4695,12 +4983,13 @@ function renderDetails() {
   const ranges = outgoingValues(entity.iri, RDFS_RANGE);
   const findings = (state.qc?.findings || []).filter((item) => item.iri === entity.iri);
   const editable = entityEditableInScope(entity);
+  const hasEditableSource = [...entity.sources].some((id) => Boolean(sourceById(id)?.editable));
   const identifier = curie(entity.iri);
   const identifierLabel = identifier === entity.iri ? "Compact ID" : "CURIE";
   details.innerHTML = `
     <div class="details-header">
       <button class="icon-button details-close" data-act="close-details" aria-label="Close details">×</button>
-      <div class="badge ${editable ? "local" : ""}">${editable ? "Editable local" : "Read-only import"}</div>
+      <div class="badge ${editable ? "local" : ""}">${editable ? "Editable in active module" : hasEditableSource ? "Read-only in active module" : "Read-only import"}</div>
       <h2>${esc(entity.label)}</h2>
       <span class="iri">${esc(entity.iri)}</span>
       <div class="chip-row" style="margin-top:9px">
@@ -4726,7 +5015,7 @@ function renderDetails() {
     ${renderRelationDetail(kind, parents, children, equivalents, domains, ranges, entity)}
     <section class="detail-section">
       <h3>Actions</h3>
-      ${editable ? renderEditorActions(kind) : `<p class="muted">Imported entities are searchable and may be referenced, but cannot be renamed or redefined without a separate local copy.</p>`}
+      ${editable ? renderEditorActions(kind) : `<p class="muted">${hasEditableSource ? "Choose the module that declares this entity from Workspace before editing it." : "Imported entities are searchable and may be referenced, but cannot be renamed or redefined without a separate local copy."}</p>`}
       <div class="button-row"><button class="small" data-act="copy-entity-turtle">Copy Turtle</button><button class="small" data-act="export-branch">Export branch</button><button class="small" data-act="toggle-pin" aria-pressed="${Boolean(state.project.views?.[entity.iri])}">${state.project.views?.[entity.iri] ? "Unpin" : "Pin"}</button>${editable ? `<button class="small" data-act="change-iri">Change IRI</button><button class="small danger" data-act="deprecate" data-help="deprecate">Deprecate</button>` : ""}</div>
     </section>
     <section class="detail-section">
@@ -4881,15 +5170,23 @@ function openNewWorkspace() {
 
 function openWorkspaceMenu() {
   const previous = state.previousWorkspace;
+  const reviewOnly = state.project.review?.workspace_mode === "review-only";
   openModal("Workspace", `
     <div class="stack">
       <div class="callout"><b>${esc(state.project.title)}</b><br><span class="muted">${esc(state.project.baseIRI)}</span></div>
+      <div class="form-grid" ${reviewOnly ? 'hidden' : ""}>
+        <label for="module-select">Editable module</label>
+        <select id="module-select" aria-label="Active editable module">${state.project.modules.map((module) =>
+          `<option value="${esc(module.id)}" ${module.id === state.project.activeModule ? "selected" : ""}>${esc(module.name)}</option>`
+        ).join("")}</select>
+      </div>
       <button class="primary" data-act="cloud-menu">Cloud workspace…</button>
-      <button data-act="import">Import ontology sources…</button>
+      <button data-act="import">Import ontology sources or review package…</button>
       <button data-act="new-workspace">New workspace…</button>
-      <button data-act="add-module">Add module</button>
-      <button data-act="namespaces">Manage namespaces</button>
-      <button data-act="workspace-settings">Workspace settings</button>
+      <button data-act="add-module" ${reviewOnly ? "disabled" : ""}>Add module</button>
+      <button data-act="namespaces" ${reviewOnly ? "disabled" : ""}>Manage namespaces</button>
+      <button data-act="workspace-settings" ${reviewOnly ? "disabled" : ""}>Workspace settings</button>
+      ${reviewOnly ? `<button data-act="refresh-review-events">Refresh authenticated review events…</button><button data-act="export-review-envelope">Export decision envelope…</button><button data-act="import-review-envelope">Acknowledge owner-workbook envelope…</button><button data-act="export-review-proposal" ${state.project.review.allow_proposal_export ? "" : "disabled"}>Export specialist proposal…</button>` : ""}
       <button data-act="copy-workspace-link">Copy workspace view link</button>
       <button data-act="run-checks">Run structural checks</button>
       <button data-act="reopen">Reopen exported workspace ZIP</button>
@@ -5162,8 +5459,9 @@ function openCharacteristics() {
 function openImport() {
   openModal("Import ontology sources", `
     ${state.importSession ? `<div class="callout warn"><b>${state.importSession.rows.length} selected ${state.importSession.rows.length === 1 ? "file is" : "files are"} retained.</b>    <button type="button" class="small" data-act="import-show-review" data-help="import-show-review">Return to inventory</button></div>` : ""}
+    <section><h3>Contract review package</h3><p class="muted">Imports a complete CCH review ZIP atomically and starts a review-only workspace.</p><button type="button" class="primary" data-act="choose-review-package">Choose review ZIP</button></section>
     <section><h3>Local Turtle</h3><div class="drop-zone" id="drop-zone">Drop one or more <code>.ttl</code> or <code>.turtle</code> files here.<br><input type="file" id="import-files" accept=".ttl,.turtle,text/turtle" multiple aria-label="Choose Turtle files to import"></div></section>
-    <section style="margin-top:18px"><h3 id="import-paste-heading">Paste Turtle</h3><textarea name="paste" required aria-labelledby="import-paste-heading" style="width:100%;min-height:140px">${esc(state.importDraft.paste || "")}</textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module">Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
+    <section style="margin-top:18px"><h3 id="import-paste-heading">Paste Turtle</h3><textarea name="paste" required aria-labelledby="import-paste-heading" style="width:100%;min-height:140px">${esc(state.importDraft.paste || "")}</textarea><div class="button-row" style="margin-top:7px"><button data-act="import-paste-module" ${state.project.review ? "disabled" : ""}>Add as editable module</button><button data-act="import-paste-readonly">Add read-only import</button></div></section>
     <section style="margin-top:18px"><h3 id="import-url-heading">Public URL</h3><div class="navigator-row"><input name="url" type="url" required value="${esc(state.importDraft.url || "")}" aria-labelledby="import-url-heading" style="flex:1" placeholder="https://example.org/ontology.ttl"><button data-act="import-url">Import</button></div></section>
     <section style="margin-top:18px"><h3>Curated release-pinned presets</h3><div class="preset-grid">${PRESETS.map((preset) => `<article class="preset-card"><h3>${esc(preset.name)}</h3><p>${esc(preset.release)} · verified 2026-11-29</p><button data-preset="${esc(preset.id)}">Import preset</button></article>`).join("")}</div></section>
     <div class="callout warn">Imports are read-only and committed as one transaction. A parse, dependency or unsupported-blank-node failure leaves the prior workspace unchanged.</div>`,
@@ -5181,6 +5479,235 @@ function openExport() {
       <button data-act="copy-entity-turtle" ${state.selected ? "" : "disabled"}>Copy selected-entity Turtle</button>
     </div>`,
     '<button value="cancel">Close</button>');
+}
+
+function openReviewFile(accept, label, onFile) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = accept;
+  input.setAttribute("aria-label", label);
+  input.onchange = async () => {
+    if (!input.files?.[0]) return;
+    try {
+      await withBusy(label, () => onFile(input.files[0]));
+      closeModal();
+    } catch (error) {
+      reportError(error);
+    }
+  };
+  input.click();
+}
+
+async function saveReviewResponse(target) {
+  const questionId = target.dataset.question;
+  const container = target.closest("[data-question-id]");
+  const question = state.project.review?.questions.find((item) => item.question_id === questionId);
+  if (!question || !container) throw new Error("Review question was not found.");
+  await assertReviewBundleCurrent();
+  const response = {
+    question_id: questionId,
+    selected_option: container.querySelector('[name="selected-option"]').value,
+    answer: container.querySelector('[name="answer"]').value.trim(),
+    rationale: container.querySelector('[name="rationale"]').value.trim(),
+    review_reference: container.querySelector('[name="review-reference"]').value.trim(),
+    decision_owner: container.querySelector('[name="decision-owner"]').value.trim(),
+    status: container.querySelector('[name="response-status"]').value,
+  };
+  const envelope = window.OntologyReview.envelopeFromResponses({
+    ...state.project,
+    review: { ...state.project.review, responses: { ...state.project.review.responses, [questionId]: response } },
+  });
+  window.OntologyReviewSchema.validateDecisionEnvelope(envelope);
+  if (response.status === "answered" && (!response.selected_option || !question.options.includes(response.selected_option))) {
+    throw new Error(`Select one of the package options for ${questionId}.`);
+  }
+  if (response.status !== "answered" && !response.rationale) {
+    throw new Error("Needs-evidence and deferred responses require a rationale.");
+  }
+  if (response.status === "needs-evidence" && !response.answer) {
+    throw new Error("Needs-evidence responses require the missing evidence in the answer field.");
+  }
+  if (response.status === "deferred" && !response.answer) {
+    throw new Error("Deferred responses require the dependency in the answer field.");
+  }
+  const previous = [...(state.project.review.events || [])]
+    .filter((event) => event.question_id === questionId)
+    .at(-1);
+  const currentState = previous?.resulting_state || state.project.review.responses[questionId]?.status || "open";
+  const eventType = {
+    answered: "response-saved",
+    "needs-evidence": "needs-evidence",
+    deferred: "decision-deferred",
+  }[response.status];
+  if (!eventType || !window.OntologyReviewSchema.transitionAllowed(currentState, eventType)) {
+    throw new Error(`The ${eventType || response.status} event is forbidden from ${currentState}.`);
+  }
+  const eventPayload = { ...response };
+  const ownerRole = question.decision_owner_role.toLowerCase();
+  const actorRole = ownerRole.includes("data owner")
+    ? "data-owner"
+    : ownerRole.includes("ontology specialist")
+      ? "ontology-specialist"
+      : ownerRole.includes("product specialist")
+        ? "product-specialist"
+        : "owner";
+  if (response.status === "needs-evidence") {
+    eventPayload.missing_evidence = response.answer;
+    eventPayload.requested_owner = response.decision_owner;
+  }
+  if (response.status === "deferred") {
+    eventPayload.deferral_reason = response.rationale;
+    eventPayload.dependency = response.answer;
+  }
+  const event = await cloudRepository().saveReviewEvent({
+    event_type: eventType,
+    package_id: state.project.review.package_id,
+    package_sha256: state.project.review.package_sha256,
+    question_id: questionId,
+    actor_role: actorRole,
+    payload: eventPayload,
+    previous_event_id: previous?.event_id || null,
+  });
+  state.project.review.responses[questionId] = response;
+  state.project.review.events = [
+    ...(state.project.review.events || []),
+    { ...event, resulting_state: response.status },
+  ];
+  setDirty();
+  renderCanvas();
+  renderNavigator();
+  showToast(`Authenticated review response saved for ${questionId}.`);
+}
+
+async function importReviewEnvelope(file) {
+  await assertReviewBundleCurrent();
+  const envelope = window.OntologyReviewSchema.validateDecisionEnvelope(
+    JSON.parse(await file.text())
+  );
+  const review = state.project.review;
+  if (envelope.package_id !== review.package_id
+    || envelope.package_sha256 !== review.package_sha256
+    || envelope.source_fingerprint !== review.source_fingerprint) {
+    throw new Error("Decision envelope is stale or belongs to another review package.");
+  }
+  const questionIds = new Set(review.questions.map((question) => question.question_id));
+  const responseIds = new Set(envelope.responses.map((response) => response.question_id));
+  if (questionIds.size !== responseIds.size || [...questionIds].some((id) => !responseIds.has(id))) {
+    throw new Error("Decision envelope question IDs do not match the imported package.");
+  }
+  for (const response of envelope.responses) {
+    const question = review.questions.find((item) => item.question_id === response.question_id);
+    if (response.selected_option && !question.options.includes(response.selected_option)) {
+      throw new Error(`Unknown selected option for ${response.question_id}.`);
+    }
+    if (response.status === "answered" && (!response.answer || !response.rationale || !response.review_reference)) {
+      throw new Error(`Answered response ${response.question_id} is incomplete.`);
+    }
+  }
+  review.responses = Object.fromEntries(envelope.responses.map((response) => [response.question_id, response]));
+  setDirty();
+  state.mode = "Review";
+  render();
+  showToast("Owner-workbook decision envelope acknowledged. It remains unapproved until authenticated review events are recorded.");
+}
+
+async function refreshReviewEvents() {
+  await assertReviewBundleCurrent();
+  const review = state.project.review;
+  const events = await cloudRepository().exportReviewDecisions(
+    review.package_id,
+    review.package_sha256
+  );
+  if (!Array.isArray(events)) throw new Error("Supabase returned an invalid review-event export.");
+  review.events = events;
+  review.allow_proposal_export = events.some((event) =>
+    event.event_type === "decision-approved"
+    && event.package_sha256 === review.package_sha256
+  );
+  setDirty();
+  render();
+  showToast(`Loaded ${events.length} authenticated review events.`);
+}
+
+async function openProposalExport() {
+  await assertReviewBundleCurrent();
+  const review = state.project.review;
+  const authoritativeEvents = await cloudRepository().exportReviewDecisions(
+    review.package_id,
+    review.package_sha256
+  );
+  if (!Array.isArray(authoritativeEvents)) {
+    throw new Error("Supabase returned an invalid authoritative review-event export.");
+  }
+  review.events = authoritativeEvents;
+  review.allow_proposal_export = authoritativeEvents.some((event) =>
+    event.event_type === "decision-approved"
+    && event.package_sha256 === review.package_sha256
+  );
+  const approved = authoritativeEvents.find((event) =>
+    event.event_type === "decision-approved"
+    && event.package_sha256 === review.package_sha256
+  );
+  if (!approved) throw new Error("A proposal requires an authoritative approved owner response.");
+  const question = state.project.review.questions.find((item) => item.question_id === approved.question_id);
+  openModal("Export specialist proposal", `
+    <div class="callout">Linked decision event: <code>${esc(approved.event_id)}</code></div>
+    <div class="form-grid">
+      <label>Proposal ID</label><input name="proposal-id" required>
+      <label>Intended meaning</label><textarea name="intended-meaning" required></textarea>
+      <label>Reuse decision</label><input name="reuse-decision" required>
+      <label>BFO placement</label><input name="bfo-placement" required>
+      <label>Relation decision</label><textarea name="relation-decision" required></textarea>
+      <label>Expected entailments</label><textarea name="expected-entailments" required placeholder="One expectation per line"></textarea>
+      <label>Forbidden entailments</label><textarea name="forbidden-entailments" required placeholder="One forbidden result per line"></textarea>
+      <label>OWL/SKOS/SHACL changes</label><textarea name="ontology-changes"></textarea>
+      <label>Ontology reviewer identity</label><input name="review-owner" required>
+      <label>Review reference</label><input name="review-reference" required>
+    </div>
+    <input name="approved-question" type="hidden" value="${esc(question?.question_id || approved.question_id)}">`,
+    '<button value="cancel">Cancel</button><button type="button" class="primary" data-act="download-review-proposal">Download proposal JSON</button>');
+}
+
+async function downloadReviewProposal() {
+  await assertReviewBundleCurrent();
+  const question = state.project.review.questions.find((item) => item.question_id === formValue("approved-question"));
+  const authoritativeEvents = await cloudRepository().exportReviewDecisions(
+    state.project.review.package_id,
+    state.project.review.package_sha256
+  );
+  if (!Array.isArray(authoritativeEvents)) {
+    throw new Error("Supabase returned an invalid authoritative review-event export.");
+  }
+  state.project.review.events = authoritativeEvents;
+  const latestQuestionEvent = authoritativeEvents
+    .filter((event) => event.question_id === question.question_id)
+    .at(-1);
+  if (
+    latestQuestionEvent?.event_type !== "decision-approved"
+    || latestQuestionEvent.package_sha256 !== state.project.review.package_sha256
+  ) {
+    throw new Error("The approved decision became stale before proposal export.");
+  }
+  const lines = (name) => formValue(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+  const proposal = window.OntologyProposals.buildProposal(state.project, {
+    question_id: question.question_id,
+    proposal_id: formValue("proposal-id"),
+    affected_iris: question.affected_iris,
+    intended_meaning: formValue("intended-meaning"),
+    reuse_decision: formValue("reuse-decision"),
+    bfo_placement: formValue("bfo-placement"),
+    relation_decision: formValue("relation-decision"),
+    owl_skos_shacl_changes: lines("ontology-changes"),
+    expected_entailments: lines("expected-entailments"),
+    forbidden_entailments: lines("forbidden-entailments"),
+    competency_query_changes: question.competency_question_ids,
+    mapping_evidence: question.evidence_ids,
+    review_owner: formValue("review-owner"),
+    review_reference: formValue("review-reference"),
+  });
+  downloadBlob(new Blob([JSON.stringify(proposal, null, 2) + "\n"], { type: "application/json" }), `${slug(proposal.proposal_id)}.json`);
+  closeModal();
+  showToast("Specialist proposal exported. The CCH source repository remains unchanged.");
 }
 
 function openQc() {
@@ -5245,7 +5772,7 @@ const FORM_ACTIONS = new Set([
   "confirm-expression", "confirm-change-iri", "confirm-deprecate",
   "confirm-property-chain", "save-characteristics", "save-workspace-settings",
   "save-namespace", "import-paste-module", "import-paste-readonly", "import-url",
-  "confirm-waive", "confirm-remove-prefix",
+  "confirm-waive", "confirm-remove-prefix", "download-review-proposal",
 ]);
 
 async function performAction(action, target) {
@@ -5269,6 +5796,23 @@ async function performAction(action, target) {
       case "workspace-menu": openWorkspaceMenu(); break;
       case "add-module": openAddModule(); break;
       case "workspace-settings": openWorkspaceSettings(); break;
+      case "choose-review-package":
+        openReviewFile(".zip,application/zip", "Importing contract review package…", importReviewPackage);
+        break;
+      case "save-review-response": await saveReviewResponse(target); break;
+      case "refresh-review-events": await withBusy("Loading authenticated review events…", refreshReviewEvents); break;
+      case "export-review-envelope": {
+        await assertReviewBundleCurrent();
+        const envelope = window.OntologyReview.envelopeFromResponses(state.project);
+        downloadBlob(new Blob([JSON.stringify(envelope, null, 2) + "\n"], { type: "application/json" }), `${slug(envelope.package_id)}-responses.json`);
+        showToast("Decision envelope exported.");
+        break;
+      }
+      case "import-review-envelope":
+        openReviewFile(".json,application/json", "Acknowledging decision envelope…", importReviewEnvelope);
+        break;
+      case "export-review-proposal": await openProposalExport(); break;
+      case "download-review-proposal": await downloadReviewProposal(); break;
       case "namespaces": openNamespaces(); break;
       case "add-namespace": openNamespaceEdit(); break;
       case "add-entity": openAddEntity(); break;
@@ -5737,6 +6281,14 @@ function bindEvents() {
       renderCanvas();
       return;
     }
+    const reviewQuestion = event.target.closest("[data-review-question]");
+    if (reviewQuestion) {
+      event.preventDefault();
+      state.reviewQuestionId = reviewQuestion.dataset.reviewQuestion;
+      renderNavigator();
+      renderReviewOverview();
+      return;
+    }
     const treeToggle = event.target.closest("[data-tree-toggle]");
     if (treeToggle) {
       event.preventDefault();
@@ -5798,8 +6350,7 @@ function bindEvents() {
     if (event.target.id === "module-select") {
       state.project.activeModule = event.target.value;
       setDirty();
-      if (state.selectedOntology) selectOntology(event.target.value);
-      else renderStatus();
+      renderStatus();
     }
     if (event.target.id === "source-filter") {
       state.sourceFilter = event.target.value;
@@ -5966,6 +6517,9 @@ window.OntologyStudio = {
   selectEntity,
   createZip,
   readZip,
+  inspectReviewPackage,
+  importReviewPackage,
+  assertReviewBundleCurrent,
   curie,
   nextIri,
   state,

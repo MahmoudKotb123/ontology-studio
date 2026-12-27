@@ -10,6 +10,10 @@ const migration = readFileSync(
   resolve(root, "supabase", "migrations", "20261202132700_one_owner_cloud_workspaces.sql"),
   "utf8"
 );
+const reviewMigration = readFileSync(
+  resolve(root, "supabase", "migrations", "20261227164500_ontology_review_events.sql"),
+  "utf8"
+);
 
 const calls = {
   created: [],
@@ -65,6 +69,14 @@ const client = {
       error: null,
     };
     if (name === "delete_workspace") return { data: true, error: null };
+    if (name === "save_review_event") return {
+      data: {
+        event_id: "8f1e6fbb-2b5e-4e77-8f3f-5e6dce2a42e6",
+        event_type: args.p_event_type,
+        package_sha256: args.p_package_sha256,
+      },
+      error: null,
+    };
     return { data: null, error: { message: `Unexpected RPC: ${name}` } };
   },
 };
@@ -113,6 +125,22 @@ assert.equal(
 await cloud.deleteWorkspace("workspace-1");
 assert.equal(calls.rpc.at(-1).args.p_workspace_id, "workspace-1");
 
+const reviewEvent = await cloud.saveReviewEvent({
+  event_type: "response-saved",
+  package_id: "fixture-product-review",
+  package_sha256: "a".repeat(64),
+  question_id: "FIXTURE-001",
+  actor_role: "owner",
+  payload: {
+    selected_option: "Option A",
+    answer: "Answer",
+    rationale: "Rationale",
+  },
+  previous_event_id: null,
+});
+assert.equal(reviewEvent.event_type, "response-saved");
+assert.equal(calls.rpc.at(-1).args.p_previous_event_id, null);
+
 assert.match(migration, /identities\.provider_id = '306690510'/);
 assert.match(migration, /enable row level security/);
 assert.match(migration, /revoke all on table public\.workspaces from anon, authenticated/);
@@ -121,5 +149,15 @@ assert.doesNotMatch(migration, /user_metadata/, "database allowlist must not tru
 assert.doesNotMatch(migration, /service_role/);
 assert.doesNotMatch(cloudSource, /\.from\([^)]*\)\s*\.delete\(/);
 assert.doesNotMatch(configSource, /service_role|secret|password/i);
+assert.match(reviewMigration, /create table if not exists public\.review_events/);
+assert.match(reviewMigration, /revoke all on table public\.review_events from anon, authenticated/);
+assert.match(reviewMigration, /p_previous_event_id is distinct from v_latest\.event_id/);
+assert.match(reviewMigration, /Approval events require a review reference/);
+assert.match(reviewMigration, /'checkpoint-restored'/);
+assert.match(reviewMigration, /event_rows\.question_id = any\(assignment\.scope\)/);
+assert.match(reviewMigration, /immutable review contract/);
+assert.match(reviewMigration, /Reopen event requires the role authorized for the current state/);
+assert.match(reviewMigration, /unique \(/);
+assert.doesNotMatch(reviewMigration, /grant (update|delete) on table public\.review_events/);
 
 console.log("Supabase integration checks passed.");
